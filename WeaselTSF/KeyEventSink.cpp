@@ -169,9 +169,15 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
 }
 
 STDMETHODIMP WeaselTSF::OnSetFocus(BOOL fForeground) {
-  if (fForeground)
+  if (fForeground) {
     m_client.FocusIn();
-  else {
+    if (m_client.Echo()) {
+      m_client.ProcessKeyEvent(0);
+      weasel::ResponseParser parser(NULL, NULL, &_status, NULL, &_cand->style());
+      if (m_client.GetResponseData(std::ref(parser)))
+        _UpdateLanguageBar(_status);
+    }
+  } else {
     m_client.FocusOut();
     _AbortComposition();
   }

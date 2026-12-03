@@ -216,6 +216,11 @@ STDMETHODIMP WeaselTSF::OnActivated(REFCLSID clsid,
 
   if (isActivated) {
     _ShowLanguageBar(TRUE);
+    if (m_client.Echo()) {
+      m_client.ProcessKeyEvent(0);
+      weasel::ResponseParser parser(NULL, NULL, &_status, NULL, &_cand->style());
+      m_client.GetResponseData(std::ref(parser));
+    }
     _UpdateLanguageBar(_status);
   } else {
     _DeleteCandidateList();

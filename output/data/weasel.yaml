@@ -1,7 +1,7 @@
 # Weasel settings
 # encoding: utf-8
 
-config_version: "0.23"
+config_version: "0.24"
 
 app_options:
   cmd.exe:
@@ -32,7 +32,9 @@ style:
   fullscreen: false
   inline_preedit: false
   preedit_type: composition
-  display_tray_icon: true
+  # Windows 10/11 任务栏原生语言栏按钮已显示 中/英/全 状态并带完整右键菜单；
+  # 关闭服务进程的重复托盘图标（部署维护时仍会自动显示），避免任务栏出现两个中英文图标。
+  display_tray_icon: false
   label_format: "%s."
   mark_text: ""
   hover_type: none # semi_light, hilite
