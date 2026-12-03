@@ -88,13 +88,19 @@ HRESULT DeviceResources::EnsureInitialized() {
     }
   }
   hr = direct3dDevice.As(&dxgiDevice);
-  if (FAILED(hr))
+  if (FAILED(hr)) {
+    nova_diag::LogIfChanged("d2d.QueryDXGIDevice",
+                            nova_diag::Format("failed hr=0x%08lX", hr));
     return hr;
+  }
   hr = CreateDXGIFactory2(
       0, __uuidof(dxFactory.Get()),
       reinterpret_cast<void**>(dxFactory.ReleaseAndGetAddressOf()));
-  if (FAILED(hr))
+  if (FAILED(hr)) {
+    nova_diag::LogIfChanged("d2d.CreateDXGIFactory2",
+                            nova_diag::Format("failed hr=0x%08lX", hr));
     return hr;
+  }
   D2D1_FACTORY_OPTIONS options = {
 #ifdef _DEBUG
       D2D1_DEBUG_LEVEL_INFORMATION
@@ -111,26 +117,52 @@ HRESULT DeviceResources::EnsureInitialized() {
                            d2Factory.ReleaseAndGetAddressOf());
   }
 #endif
-  if (FAILED(hr))
+  if (FAILED(hr)) {
+    nova_diag::LogIfChanged("d2d.D2D1CreateFactory",
+                            nova_diag::Format("failed hr=0x%08lX", hr));
     return hr;
+  }
   hr = d2Factory->CreateDevice(dxgiDevice.Get(),
                                d2Device.ReleaseAndGetAddressOf());
-  if (FAILED(hr))
+  if (FAILED(hr)) {
+    nova_diag::LogIfChanged("d2d.D2DCreateDevice",
+                            nova_diag::Format("failed hr=0x%08lX", hr));
     return hr;
+  }
   hr = DCompositionCreateDevice(
       dxgiDevice.Get(), __uuidof(dcompDevice.Get()),
       reinterpret_cast<void**>(dcompDevice.ReleaseAndGetAddressOf()));
-  if (FAILED(hr))
+  if (FAILED(hr)) {
+    nova_diag::LogIfChanged("d2d.DCompositionCreateDevice",
+                            nova_diag::Format("failed hr=0x%08lX", hr));
     return hr;
+  }
   hr = DWriteCreateFactory(
       DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory2),
       reinterpret_cast<IUnknown**>(m_pWriteFactory.ReleaseAndGetAddressOf()));
-  if (FAILED(hr))
-    return hr;
-  hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                        IID_PPV_ARGS(wicFactory.ReleaseAndGetAddressOf()));
-  if (FAILED(hr))
-    return hr;
+  if (FAILED(hr)) {
+    // FontCache 服务停用或跨进程通道异常时，SHARED 工厂会失败；回退到进程内 ISOLATED 工厂。
+    nova_diag::LogIfChanged(
+        "d2d.DWriteCreateFactory.SHARED",
+        nova_diag::Format("failed hr=0x%08lX, retrying isolated", hr));
+    hr = DWriteCreateFactory(
+        DWRITE_FACTORY_TYPE_ISOLATED, __uuidof(IDWriteFactory2),
+        reinterpret_cast<IUnknown**>(m_pWriteFactory.ReleaseAndGetAddressOf()));
+    if (FAILED(hr)) {
+      nova_diag::LogIfChanged("d2d.DWriteCreateFactory.ISOLATED",
+                              nova_diag::Format("failed hr=0x%08lX", hr));
+      return hr;
+    }
+  }
+  // WIC 仅用于加载自定义皮肤图标（LoadIconToD2DBitmap 已判空），失败不应阻断整个候选框渲染。
+  HRESULT wic_hr =
+      CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                       IID_PPV_ARGS(wicFactory.ReleaseAndGetAddressOf()));
+  if (FAILED(wic_hr)) {
+    wicFactory.Reset();
+    nova_diag::LogIfChanged("d2d.WICImagingFactory",
+                            nova_diag::Format("non-fatal hr=0x%08lX", wic_hr));
+  }
   initialized = true;
   return S_OK;
 }
