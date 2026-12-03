@@ -21,7 +21,8 @@ class WeaselServerApp {
     const int show = cmd.filename().wstring() == L"WeaselDeployer.exe"
                          ? SW_HIDE
                          : SW_SHOWNORMAL;
-    return (uintptr_t)ShellExecuteW(NULL, NULL, cmd.c_str(), args.c_str(), NULL,
+    return (uintptr_t)ShellExecuteW(NULL, NULL, cmd.c_str(),
+                                    args.empty() ? NULL : args.c_str(), NULL,
                                     show) > 32;
   }
 
