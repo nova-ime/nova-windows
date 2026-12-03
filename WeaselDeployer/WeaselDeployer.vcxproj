@@ -193,7 +193,6 @@
     <ClInclude Include="NovaAuxGen.h" />
     <ClInclude Include="NovaLogExport.h" />
     <ClInclude Include="NovaPluginStore.h" />
-    <ClInclude Include="NovaPluginsWindow.h" />
     <ClInclude Include="..\include\NovaPlugins.h" />
     <ClInclude Include="NovaLogRedact.h" />
     <ClInclude Include="NovaSettingsWindow.h" />
@@ -217,7 +216,6 @@
     </ClCompile>
     <ClCompile Include="NovaLogExport.cpp" />
     <ClCompile Include="NovaPluginStore.cpp" />
-    <ClCompile Include="NovaPluginsWindow.cpp" />
     <ClCompile Include="NovaLogRedact.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>

@@ -45,7 +45,7 @@ wget_() { scp -O -q -F "$SSHCFG" "$W:$1" "$2" || { echo "下载失败：$1"; exi
 if [ -z "${NOVA_SKIP_BUILD:-}" ]; then
   echo "== 拷源码到 Windows"
   files=$( { git diff --name-only "$UPSTREAM_BASE"; git ls-files --others --exclude-standard; } \
-    | grep -E '\.(cpp|h|hpp|rc|vcxproj|filters|ico|bat)$' | sort -u)
+    | grep -E '\.(cpp|h|hpp|rc|vcxproj|filters|ico|bat|sln|manifest)$' | sort -u)
   existing=()
   while IFS= read -r f; do
     [ -f "$f" ] && existing+=("$f")
@@ -63,7 +63,7 @@ if [ -z "${NOVA_SKIP_BUILD:-}" ]; then
   echo "$out" | grep -q "BUILD_OK" || { echo "编译失败，日志在 Windows 的 C:\\nova\\build-*.log"; exit 1; }
 
   echo "== 取回程序"
-  for f in weasel.dll weaselx64.dll NovaServer.exe WeaselDeployer.exe WeaselSetup.exe WeaselLanguageProfile.ps1 \
+  for f in weasel.dll weaselx64.dll NovaServer.exe WeaselDeployer.exe NovaPlugins.exe WeaselSetup.exe WeaselLanguageProfile.ps1 \
            start_service.bat stop_service.bat; do
     wget_ "C:/nova/nova-windows/output/$f" output/
     [ -f "output/$f" ] || { echo "没取到 $f"; exit 1; }

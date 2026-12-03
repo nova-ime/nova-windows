@@ -27,7 +27,7 @@ constexpr UINT_PTR kTimer = 1;
 
 enum : int {
   IDC_TAB = 100,
-  IDC_TOGGLE = 120,  // 120…125，顺序同 nova::kToggles 前 6 项
+  IDC_TOGGLE = 120,  // 120…122，顺序同 nova::kToggles 前 3 项（全角、英文标点、中英混输）
   IDC_OPEN_DIR = 140,
   IDC_RELOAD = 141,
   IDC_OPEN_HELP = 142,
@@ -37,7 +37,6 @@ enum : int {
   IDC_OPTIONS_MANAGE = 162,
   IDC_INLINE = 170,
   IDC_CAPS_SHIFT = 171,
-  IDC_OVERVIEW_MODE = 172,
   IDC_OPEN_GITHUB = 184,
   IDC_LAYOUT = 2000,  // 2000 起，每个打法一个单选（个数跟着插件变）
 };
@@ -73,8 +72,8 @@ struct Window {
   HWND stages[nova_aux::kStageCount] = {};
   HWND manage = NULL, manage_hint = NULL;
 
-  HWND toggles[6] = {};
-  HWND inline_candidate = NULL, caps_shift = NULL, overview_mode = NULL;
+  HWND toggles[3] = {};
+  HWND inline_candidate = NULL, caps_shift = NULL;
 
   HWND help = NULL;
   HWND reload = NULL, reload_status = NULL;
@@ -99,8 +98,11 @@ void notify_server() {
 
 void open_plugins_window() {
   wchar_t exe[MAX_PATH] = {0};
-  if (GetModuleFileNameW(NULL, exe, MAX_PATH) > 0)
-    ShellExecuteW(NULL, L"open", exe, L"/plugins", NULL, SW_SHOWNORMAL);
+  if (GetModuleFileNameW(NULL, exe, MAX_PATH) > 0) {
+    const std::filesystem::path plugins_exe =
+        std::filesystem::path(exe).parent_path() / L"NovaPlugins.exe";
+    ShellExecuteW(NULL, L"open", plugins_exe.c_str(), NULL, NULL, SW_SHOWNORMAL);
+  }
 }
 
 HWND create(const wchar_t* cls,
@@ -226,9 +228,10 @@ void place_layout_page() {
     move(g->stages[i], kX + 8 + (i % 3) * 150, y + (i / 3) * 22, 145, 20);
   y += 48;
   move(g->status, kX, y, kW, 40);
-  y += 52;
-  move(g->manage, kX, y, 120, 28);
-  move(g->manage_hint, kX + 132, y + 5, kW - 132, 20);
+  y += 44;
+  move(g->manage_hint, kX, y, kW, 40);
+  y += 44;
+  move(g->manage, kX, y, 136, 28);
 }
 
 void rebuild_layouts() {
@@ -381,17 +384,6 @@ std::filesystem::path help_path() {
   return WeaselSharedDataPath() / L"help.html";
 }
 
-struct OverviewModeOption {
-  const wchar_t* id;
-  const wchar_t* label;
-};
-
-constexpr OverviewModeOption kOverviewModes[] = {
-    {L"auto", L"默认（自动）"},
-    {L"focus_only", L"仅焦点或辅码"},
-    {L"off", L"关闭"},
-};
-
 void sync_options() {
   for (size_t i = 0; i < std::size(g->toggles); ++i)
     Button_SetCheck(g->toggles[i], nova::toggle(nova::kToggles[i])
@@ -402,15 +394,6 @@ void sync_options() {
                   nova::inline_candidate() == 1 ? BST_CHECKED : BST_UNCHECKED);
   Button_SetCheck(g->caps_shift,
                   nova::caps_shift_to_chinese() ? BST_CHECKED : BST_UNCHECKED);
-  const std::wstring ov = nova::overview_mode();
-  int ov_sel = 0;
-  for (int i = 0; i < (int)std::size(kOverviewModes); ++i) {
-    if (ov == kOverviewModes[i].id) {
-      ov_sel = i;
-      break;
-    }
-  }
-  ComboBox_SetCurSel(g->overview_mode, ov_sel);
 }
 
 void build() {
@@ -454,43 +437,36 @@ void build() {
   for (int i = 0; i < nova_aux::kStageCount; ++i)
     g->stages[i] = label(kLayoutPage, nova_aux::kStages[i], x, top, 145);
   g->status = label(kLayoutPage, L"", x, top, wd, 40);
-  g->manage = add(kLayoutPage, L"BUTTON", L"管理插件…",
-                  BS_PUSHBUTTON | WS_TABSTOP | WS_GROUP, x, top, 120, 28,
+  g->manage_hint = label(
+      kLayoutPage,
+      L"双拼简拼、邻键/顺序纠错、模糊音、五笔/小众双拼、更多辅助码与键位均可在「Nova 插件中心」在线一键安装",
+      x, top, wd, 40);
+  g->manage = add(kLayoutPage, L"BUTTON", L"打开插件中心…",
+                  BS_PUSHBUTTON | WS_TABSTOP | WS_GROUP, x, top, 136, 28,
                   IDC_MANAGE);
-  g->manage_hint =
-      label(kLayoutPage, L"更多方案在「插件」管理器打开", x, top, wd, 20);
 
-  // 选项
-  // 前五个是通用/双拼开关，第 6 个是全拼补全（只在全拼下生效），中间加一行小标题。
+  // 选项：保留最核心的输入行为开关，其余高阶能力均通过「Nova 插件中心」按需安装。
   const wchar_t* toggle_names[] = {
       L"全角字符",
       L"中文状态下用英文标点",
-      L"中英混输：打英文单词出英文（github、readme）",
-      L"双拼简拼：只打一个声母也出字（l 出「了」，句末的 l 也算）",
-      L"始终列出最后一个词的备选：数字键直接选，不用先移过去",
-      L"全拼补全：没打完也出候选"};
+      L"中英混输：打英文单词出英文（github、readme）"};
   static_assert(std::size(toggle_names) == std::size(g->toggles));
   static_assert(std::size(toggle_names) <= std::size(nova::kToggles));
   int y = top;
   for (size_t i = 0; i < std::size(toggle_names); ++i) {
-    if (i == 5) {
-      y += 4;
-      label(kOptionsPage, L"全拼（只在全拼下生效，默认关）", x, y, wd, 20, true);
-      y += 22;
-    }
     g->toggles[i] = add(kOptionsPage, L"BUTTON", toggle_names[i],
-                        BS_AUTOCHECKBOX | WS_TABSTOP, x + (i >= 5 ? 8 : 0), y,
-                        wd - 8, 22, IDC_TOGGLE + (int)i);
-    y += 23;
+                        BS_AUTOCHECKBOX | WS_TABSTOP, x, y,
+                        wd - 8, 24, IDC_TOGGLE + (int)i);
+    y += 26;
   }
-  // 方言模糊音与自定义键位已移至插件管理器。
-  y += 10;
-  label(kOptionsPage, L"方言模糊音与自定义键位已移至插件管理器，开关即时生效", x, y,
-        wd, 20);
-  y += 24;
-  add(kOptionsPage, L"BUTTON", L"管理插件…", BS_PUSHBUTTON | WS_TABSTOP, x, y,
-      120, 28, IDC_OPTIONS_MANAGE);
-  y += 40;
+  y += 12;
+  label(kOptionsPage,
+        L"双拼简拼、邻键/顺序纠错、模糊音、五笔/小众双拼、更多辅助码与键位均可在「Nova 插件中心」在线一键安装",
+        x, y, wd, 40);
+  y += 44;
+  add(kOptionsPage, L"BUTTON", L"打开插件中心…", BS_PUSHBUTTON | WS_TABSTOP, x, y,
+      136, 28, IDC_OPTIONS_MANAGE);
+  y += 44;
   // 输入框与按键：前端自己处理的开关（nova-macos#26、#27），都默认关。
   label(kOptionsPage, L"输入框与按键", x, y, wd, 20, true);
   y += 24;
@@ -503,14 +479,6 @@ void build() {
                       L"大写锁定时单按 Shift：关掉大写锁定，切回中文",
                       BS_AUTOCHECKBOX | WS_TABSTOP, x, y, wd, 24,
                       IDC_CAPS_SHIFT);
-  y += 28;
-  label(kOptionsPage, L"自动展开备选：", x, y + 3, 105, 20);
-  g->overview_mode =
-      add(kOptionsPage, WC_COMBOBOXW, L"",
-          CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, x + 108, y, 180, 120,
-          IDC_OVERVIEW_MODE);
-  for (const auto& m : kOverviewModes)
-    ComboBox_AddString(g->overview_mode, m.label);
   y += 30;
   label(kOptionsPage, L"中英切换：单按 Shift。", x, y, wd, 20);
 
@@ -599,16 +567,6 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         const int sel = ComboBox_GetCurSel(g->aux);
         if (sel >= 0 && sel < (int)g->aux_ids.size() && !g->builder.running())
           start_aux(g->aux_ids[sel]);
-        return 0;
-      }
-      if (id == IDC_OVERVIEW_MODE) {
-        if (HIWORD(wp) != CBN_SELCHANGE)
-          break;
-        const int sel = ComboBox_GetCurSel(g->overview_mode);
-        if (sel >= 0 && sel < (int)std::size(kOverviewModes)) {
-          nova::set_overview_mode(kOverviewModes[sel].id);
-          notify_server();
-        }
         return 0;
       }
       if (HIWORD(wp) != BN_CLICKED)

@@ -67,6 +67,13 @@ struct ImportOutcome {
 // 打开它的开关，NovaPluginsGen 加一。要读词条表算辅助码覆盖率，可能要几秒，在后台线程里调。
 ImportOutcome import_plugin(const std::filesystem::path& source);
 
+// 供插件市场在线安装/更新：校验并解压安装 .novaplugin 包。
+// 新装时启用（模型插件默认关），覆盖更新时保留用户原有的开关状态；成功时 NovaPluginsGen 加一。
+bool install_archive(const std::filesystem::path& archive,
+                     std::string* installed_id,
+                     std::wstring* err,
+                     nova_plugins::Plugin* installed_plugin = nullptr);
+
 // 删除导入的插件（内置的不删）。成功时 message 是「已删除…」。
 bool delete_plugin(const nova_plugins::Plugin& p, std::wstring* message);
 

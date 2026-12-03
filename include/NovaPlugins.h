@@ -1641,9 +1641,7 @@ struct Plugin {
 // 内置插件的排列顺序；其余的（用户导入的）按名字排在后面。
 inline const std::vector<std::string>& builtin_order() {
   static const std::vector<std::string> v = {
-      "zrm",     "flypy",   "mspy",    "sogou",     "abc",        "shouda",      "ziguang",
-      "pyjj",    "guobiao", "lantian", "daniu",     "wubi86",     "aux-zrm",     "aux-flypy",
-      "aux-moqi", "aux-hanxin", "aux-tiger", "aux-wubi", "aux-shouyou", "aux-shyplus", "aux-wx"};
+      "zrm", "flypy", "mspy", "sogou", "aux-zrm", "aux-flypy", "aux-moqi"};
   return v;
 }
 

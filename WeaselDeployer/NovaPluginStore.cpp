@@ -467,6 +467,71 @@ ImportOutcome import_plugin(const fs::path& chosen) {
   return out;
 }
 
+bool install_archive(const fs::path& archive,
+                     std::string* installed_id,
+                     std::wstring* err,
+                     np::Plugin* installed_plugin) {
+  auto fail = [&](const std::string& why) {
+    if (err)
+      *err = u8tow(why);
+    return false;
+  };
+  std::error_code ec;
+  if (!fs::exists(archive, ec))
+    return fail(u8"找不到安装包文件：" + archive.u8string());
+
+  const auto all = scan();
+  std::vector<np::Plugin> builtins;
+  for (const auto& p : all) {
+    if (p.builtin)
+      builtins.push_back(p);
+  }
+  const auto existing_choices = choices_map();
+  const auto syllables =
+      np::load_syllables(WeaselSharedDataPath() / L"nova_quanpin.txt");
+
+  fs::path temp;
+  fs::path root = archive;
+  if (!fs::is_directory(archive, ec)) {
+    temp = temp_dir();
+    fs::create_directories(temp, ec);
+    std::vector<std::string> problems;
+    std::string failure;
+    if (!unzip(archive, temp, &problems, &failure)) {
+      fs::remove_all(temp, ec);
+      return fail(failure.empty() ? np::join(problems, "\n") : failure);
+    }
+    root = np::plugin_root(temp);
+  }
+
+  const auto r = np::install_folder(root, user_dir(), builtins,
+                                    syllables ? &*syllables : nullptr, load_base);
+  if (!temp.empty())
+    fs::remove_all(temp, ec);
+  if (!r.ok)
+    return fail(r.message());
+
+  bool was_installed = false;
+  for (const auto& p : all) {
+    if (!p.builtin && p.id == r.plugin.id) {
+      was_installed = true;
+      break;
+    }
+  }
+  const bool had_choice = existing_choices.find(r.plugin.id) != existing_choices.end();
+  if (!was_installed && !had_choice) {
+    // 全新安装：非模型插件默认开启，模型插件默认关闭需手动启用。
+    nova::set_plugin_enabled(u8tow(r.plugin.id), r.plugin.type != "model");
+  }
+  nova::bump_plugins_gen();
+  if (installed_id)
+    *installed_id = r.plugin.id;
+  if (installed_plugin)
+    *installed_plugin = r.plugin;
+  LOG(INFO) << "Nova: installed archive plugin " << r.plugin.id;
+  return true;
+}
+
 bool delete_plugin(const np::Plugin& p, std::wstring* message) {
   if (p.builtin)
     return false;

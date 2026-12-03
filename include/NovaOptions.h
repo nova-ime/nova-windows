@@ -102,7 +102,7 @@ inline void set_toggle(const Toggle& t, bool on) {
 
 // 注册表里的字符串值，没有就是空串。
 inline std::wstring reg_string(const wchar_t* name) {
-  wchar_t buf[256] = {0};
+  wchar_t buf[2048] = {0};
   DWORD len = sizeof(buf);
   if (RegGetValueW(HKEY_CURRENT_USER, WEASEL_REG_KEY, name, RRF_RT_REG_SZ,
                    NULL, buf, &len) == ERROR_SUCCESS)

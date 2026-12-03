@@ -1,0 +1,63 @@
+#pragma code_page(65001)
+#include "NovaPluginsResource.h"
+#include "targetver.h"
+#include <windows.h>
+
+#ifndef STRZ2
+#define STRZ2(x) #x
+#define STRZ(x) STRZ2(x)
+#endif
+
+#ifndef VERSION_MAJOR
+#define VERSION_MAJOR 1
+#endif
+#ifndef VERSION_MINOR
+#define VERSION_MINOR 0
+#endif
+#ifndef VERSION_PATCH
+#define VERSION_PATCH 6
+#endif
+#ifndef FILE_VERSION
+#define FILE_VERSION "1.0.6.0"
+#endif
+#ifndef PRODUCT_VERSION
+#define PRODUCT_VERSION 1.0.6
+#endif
+
+LANGUAGE LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED
+
+IDI_NOVA_PLUGINS ICON "..\\resource\\weasel.ico"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION VERSION_MAJOR,VERSION_MINOR,VERSION_PATCH,0
+ PRODUCTVERSION VERSION_MAJOR,VERSION_MINOR,VERSION_PATCH,0
+ FILEFLAGSMASK 0x17L
+#ifdef _DEBUG
+ FILEFLAGS 0x1L
+#else
+ FILEFLAGS 0x0L
+#endif
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404b0"
+        BEGIN
+            VALUE "Comments", "Nova 星语输入法插件中心与在线市场"
+            VALUE "CompanyName", "nova-ime"
+            VALUE "FileDescription", "Nova 插件中心"
+            VALUE "FileVersion", FILE_VERSION
+            VALUE "InternalName", "NovaPlugins"
+            VALUE "LegalCopyright", "© 2026 nova-ime · GPL-3.0"
+            VALUE "OriginalFilename", "NovaPlugins.exe"
+            VALUE "ProductName", "Nova 星语"
+            VALUE "ProductVersion", STRZ(PRODUCT_VERSION)
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x804, 1200
+    END
+END

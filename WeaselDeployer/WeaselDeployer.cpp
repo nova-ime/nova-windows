@@ -8,7 +8,6 @@
 #include "Configurator.h"
 #include "NovaAux.h"
 #include "NovaLogExport.h"
-#include "NovaPluginsWindow.h"
 #include "NovaSettingsWindow.h"
 #include <NovaOptions.h>
 #include <ShellScalingApi.h>
@@ -68,6 +67,23 @@ static void DetachGuiConsole() {
   FreeConsole();
 }
 
+static bool LaunchNovaPlugins(const wchar_t* import_path) {
+  wchar_t exe[MAX_PATH] = {0};
+  if (GetModuleFileNameW(NULL, exe, _countof(exe)) == 0)
+    return false;
+  const std::filesystem::path plugins_exe =
+      std::filesystem::path(exe).parent_path() / L"NovaPlugins.exe";
+  std::wstring params;
+  if (import_path && import_path[0]) {
+    params = L"\"";
+    params += import_path;
+    params += L"\"";
+  }
+  return (uintptr_t)ShellExecuteW(NULL, L"open", plugins_exe.c_str(),
+                                  params.empty() ? NULL : params.c_str(), NULL,
+                                  SW_SHOWNORMAL) > 32;
+}
+
 int wmain(int argc, wchar_t* argv[]) {
   if (!IsDictionaryCli(argc, argv)) {
     // The GUI entry points are launched from the tray or Explorer. Detach
@@ -116,19 +132,18 @@ int wmain(int argc, wchar_t* argv[]) {
   // Nova：1.0.5.4 以前的辅助码设置换成插件 id，正在用的方案记成开（只读写注册表，各做一次）。
   nova::migrate_plugins();
 
-  // Nova：独立插件管理器窗口（/plugins 或双击 .novaplugin 触发的 /importplugin <路径>）。
-  // 不和设置窗口的部署互斥锁冲突，方便从设置窗口直接点「管理插件…」打开；自身靠单实例互斥锁保持唯一。
+  // Nova：插件中心已拆分为独立进程 NovaPlugins.exe；保留旧命令行参数兼容转发。
   if (argc == 2 && IsOption(argv[1], L"/plugins")) {
-    int ret = nova_plugins_window::Show(L"");
+    const bool ok = LaunchNovaPlugins(nullptr);
     _Module.Term();
     ::CoUninitialize();
-    return ret;
+    return ok ? 0 : 1;
   }
   if (argc == 3 && IsOption(argv[1], L"/importplugin")) {
-    int ret = nova_plugins_window::Show(argv[2]);
+    const bool ok = LaunchNovaPlugins(argv[2]);
     _Module.Term();
     ::CoUninitialize();
-    return ret;
+    return ok ? 0 : 1;
   }
 
   int ret = 0;

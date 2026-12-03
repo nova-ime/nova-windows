@@ -4,7 +4,7 @@
 ; - 只带 Nova 方案。方案、Lua、GPT-2 模型和预编译好的词库都在 nova-data\，装进 data\。
 ; - 多一页「选择输入方式」，写进 HKCU\Software\Nova\NovaLayout（见 include/NovaOptions.h）。
 ;   已经在用别的双拼插件（智能ABC、导入的……）时多一项「保持现在的打法」，默认选它。
-; - 登记 .novaplugin 文件关联：双击运行 WeaselDeployer.exe /importplugin "%1"（打开设置的「插件」页导入）。
+; - 登记 .novaplugin 文件关联：双击运行 NovaPlugins.exe "%1"（在独立「Nova 插件中心」中校验导入）。
 ; - 1.0.5 起和小狼毫完全分开：TSF CLSID、注册表键（Software\Nova）、用户目录（%APPDATA%\Nova）、
 ;   System32 里的 nova.dll、IPC 管道名都是自己的，装 Nova 不再动小狼毫，两者可以同时装。
 ; - 不弹小狼毫的方案设置窗口，不检查更新。
@@ -289,6 +289,7 @@ Section "Nova"
   File "weasel.dll"
   File "weaselx64.dll"
   File "WeaselDeployer.exe"
+  File "NovaPlugins.exe"
   File "NovaServer.exe"
   File "WeaselSetup.exe"
   File "WeaselLanguageProfile.ps1"
@@ -313,12 +314,12 @@ Section "Nova"
   WriteRegDWORD HKLM "${REG_UNINST_KEY}" "NoRepair" 1
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
-  ; .novaplugin 文件关联：双击导入插件（WeaselDeployer.cpp 的 /importplugin）。
+  ; .novaplugin 文件关联：双击在独立插件中心导入插件（NovaPlugins.exe）。
   SetRegView 64
   WriteRegStr HKLM "Software\Classes\.novaplugin" "" "Nova.Plugin"
   WriteRegStr HKLM "Software\Classes\Nova.Plugin" "" "Nova 星语插件"
-  WriteRegStr HKLM "Software\Classes\Nova.Plugin\DefaultIcon" "" '"$INSTDIR\WeaselDeployer.exe",0'
-  WriteRegStr HKLM "Software\Classes\Nova.Plugin\shell\open\command" "" '"$INSTDIR\WeaselDeployer.exe" /importplugin "%1"'
+  WriteRegStr HKLM "Software\Classes\Nova.Plugin\DefaultIcon" "" '"$INSTDIR\NovaPlugins.exe",0'
+  WriteRegStr HKLM "Software\Classes\Nova.Plugin\shell\open\command" "" '"$INSTDIR\NovaPlugins.exe" "%1"'
   SetRegView 32
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 
@@ -333,6 +334,7 @@ Section "Nova"
   SetShellVarContext all
   CreateDirectory "$SMPROGRAMS\Nova 星语"
   CreateShortCut "$SMPROGRAMS\Nova 星语\设置.lnk" "$INSTDIR\WeaselDeployer.exe" "/nova" "$INSTDIR\WeaselDeployer.exe" 0
+  CreateShortCut "$SMPROGRAMS\Nova 星语\插件中心.lnk" "$INSTDIR\NovaPlugins.exe" "" "$INSTDIR\NovaPlugins.exe" 0
   CreateShortCut "$SMPROGRAMS\Nova 星语\使用说明.lnk" "$INSTDIR\data\help.html"
   CreateShortCut "$SMPROGRAMS\Nova 星语\设置文件夹.lnk" "$INSTDIR\NovaServer.exe" "/userdir" "$SYSDIR\shell32.dll" 126
   CreateShortCut "$SMPROGRAMS\Nova 星语\重新加载设置.lnk" "$INSTDIR\WeaselDeployer.exe" "/deploy" "$SYSDIR\shell32.dll" 144
