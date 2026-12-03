@@ -120,6 +120,9 @@ def mdl(id_, extra=""):
 
 make("model-ok", mdl("model-ok", "arch: llama\ntokenizer: tokenizer.json\ncontext: 512\ntau: 0.35\nrepick_tau: 0.8\neval:\n  dataset: nova-eval v1\n  exact: 0.8298\n  strict: 0.7955\n"),
      {"model.gguf": b"GGUF\x03\x00\x00\x00", "tokenizer.json": "{}", "README.md": "# Model\n"})
+for _arch in ("qwen2", "qwen3", "qwen35"):
+    make(f"model-{_arch}", mdl(f"model-{_arch}", f"arch: {_arch}\ntokenizer: tokenizer.json\ncontext: 512\ntau: 0.35\nrepick_tau: 0.8\neval:\n  dataset: nova-eval v1\n  exact: 0.8298\n  strict: 0.7955\n"),
+         {"model.gguf": b"GGUF\x03\x00\x00\x00", "tokenizer.json": "{}", "README.md": "# Model\n"})
 make("model-minimal", mdl("model-minimal"), {"model.gguf": b"GGUF\x03\x00\x00\x00"})
 make("model-empty", mdl("model-empty"), {"model.gguf": b""})
 make("model-missing", mdl("model-missing"), {"README.md": "# Missing\n"})

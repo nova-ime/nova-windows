@@ -1298,8 +1298,8 @@ struct Check {
     }
     if (manifest.has("arch")) {
       const std::string arch = manifest.str("arch");
-      if (arch != "gpt2" && arch != "llama")
-        errors.push_back(u8"arch 只能是 gpt2 或 llama，现在是 " + arch);
+      if (arch != "gpt2" && arch != "llama" && arch != "qwen2" && arch != "qwen3" && arch != "qwen35")
+        errors.push_back(u8"arch 只能是 gpt2、llama、qwen2、qwen3 或 qwen35，现在是 " + arch);
     }
     if (manifest.has("tokenizer")) {
       const std::string tok = manifest.str("tokenizer");
@@ -1348,7 +1348,7 @@ struct Plugin {
   std::string description;       // 设置里名字后面的一句说明（可选）
   std::string label;             // 辅助码插件生成词库时写在文件头里的名字（可选，没有时用 name）
   std::string readme;            // 可选的插件说明文档（README.md）
-  std::string model_arch;        // 模型架构（gpt2 | llama，type == "model" 时有效）
+  std::string model_arch;        // 模型架构（gpt2 | llama | qwen2 | qwen3 | qwen35，type == "model" 时有效）
   std::string model_tau;         // 模型阈值 tau（可选）
   std::string model_repick_tau;  // 重选阈值 repick_tau（可选）
   int64_t model_size_bytes = 0;  // model.gguf 字节数
