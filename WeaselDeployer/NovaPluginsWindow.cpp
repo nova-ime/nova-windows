@@ -10,6 +10,7 @@
 #include <shellapi.h>
 #include <windowsx.h>
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cwchar>
 #include <filesystem>
@@ -38,6 +39,16 @@ enum : int {
   IDC_DELETE = 3106,
   IDC_README = 3107,
   IDC_STATUS = 3108,
+  IDC_SETTING_BASE = 3200,
+};
+
+struct SettingCtrl {
+  np::PluginSetting spec;
+  HWND label = NULL;
+  HWND control = NULL;
+  HWND value_lbl = NULL;
+  HWND hint_lbl = NULL;
+  int slider_scale = 10;
 };
 
 struct ModelConfirmRequest {
@@ -66,6 +77,9 @@ struct Window {
   HWND open_homepage_btn = NULL;
   HWND open_plugin_dir_btn = NULL;
   HWND delete_btn = NULL;
+  HWND settings_hdr = NULL;
+  std::string settings_plugin_id;
+  std::vector<SettingCtrl> setting_ctrls;
   HWND readme = NULL;
   HWND status = NULL;
 
@@ -257,6 +271,48 @@ void layout() {
   move_ctrl(g->delete_btn, right_x + hp_w + b_gap + dir_w + b_gap, y, del_w, btn_h);
   y += btn_h + g->px(10);
 
+  if (!g->setting_ctrls.empty()) {
+    HDC sdc = GetDC(g->hwnd);
+    const int hdr_h = g->px(20);
+    move_ctrl(g->settings_hdr, right_x, y, right_w, hdr_h);
+    ShowWindow(g->settings_hdr, SW_SHOW);
+    y += hdr_h + g->px(4);
+    for (auto& sc : g->setting_ctrls) {
+      if (sc.spec.type == "bool") {
+        const int cb_h = g->px(22);
+        move_ctrl(sc.control, right_x, y, right_w, cb_h);
+        y += cb_h + g->px(2);
+      } else if (sc.spec.type == "slider") {
+        const int row_h = g->px(24);
+        const int lbl_w = g->px(110);
+        const int val_w = g->px(68);
+        const int tb_w = (std::max)(g->px(80), right_w - lbl_w - val_w - g->px(12));
+        move_ctrl(sc.label, right_x, y + g->px(3), lbl_w, g->px(20));
+        move_ctrl(sc.control, right_x + lbl_w + g->px(6), y, tb_w, row_h);
+        move_ctrl(sc.value_lbl, right_x + lbl_w + g->px(6) + tb_w + g->px(6), y + g->px(3), val_w, g->px(20));
+        y += row_h + g->px(2);
+      } else if (sc.spec.type == "select") {
+        const int row_h = g->px(24);
+        const int lbl_w = g->px(120);
+        const int cb_w = (std::min)(g->px(240), (std::max)(g->px(100), right_w - lbl_w - g->px(8)));
+        move_ctrl(sc.label, right_x, y + g->px(3), lbl_w, g->px(20));
+        SetWindowPos(sc.control, NULL, right_x + right_w - cb_w, y, cb_w, g->px(180),
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        y += row_h + g->px(4);
+      }
+      if (sc.hint_lbl) {
+        const std::wstring htxt = w(sc.spec.hint);
+        const int hh = (std::min)(g->px(42), measure_text_height(sdc, g->font, htxt, right_w - g->px(16)));
+        move_ctrl(sc.hint_lbl, right_x + g->px(16), y, right_w - g->px(16), hh);
+        y += hh + g->px(4);
+      }
+    }
+    ReleaseDC(g->hwnd, sdc);
+    y += g->px(4);
+  } else if (g->settings_hdr) {
+    ShowWindow(g->settings_hdr, SW_HIDE);
+  }
+
   const int status_h = g->px(56);
   const int status_y = ch - m - status_h;
   const int readme_h = (std::max)(g->px(80), status_y - g->px(8) - y);
@@ -296,9 +352,130 @@ void set_status(const std::wstring& text, bool error) {
   InvalidateRect(g->status, NULL, TRUE);
 }
 
+void clear_setting_ctrls() {
+  for (auto& sc : g->setting_ctrls) {
+    if (sc.label)
+      DestroyWindow(sc.label);
+    if (sc.control)
+      DestroyWindow(sc.control);
+    if (sc.value_lbl)
+      DestroyWindow(sc.value_lbl);
+    if (sc.hint_lbl)
+      DestroyWindow(sc.hint_lbl);
+  }
+  g->setting_ctrls.clear();
+  g->settings_plugin_id.clear();
+  if (g->settings_hdr)
+    ShowWindow(g->settings_hdr, SW_HIDE);
+}
+
+std::string format_slider_val(const np::PluginSetting& spec, double val) {
+  const double step = spec.step > 0 ? spec.step : 0.0;
+  double v = step > 0
+                 ? (std::round((val - spec.min_value) / step) * step + spec.min_value)
+                 : val;
+  if (v < spec.min_value)
+    v = spec.min_value;
+  if (v > spec.max_value)
+    v = spec.max_value;
+  char buf[64] = {0};
+  if (step >= 1.0 && std::fabs(step - std::round(step)) < 1e-6) {
+    std::snprintf(buf, sizeof(buf), "%d", static_cast<int>(std::llround(v)));
+  } else {
+    std::snprintf(buf, sizeof(buf), "%.1f", v);
+  }
+  return buf;
+}
+
+void save_single_setting(const std::string& plugin_id,
+                         const std::string& key,
+                         const std::string& val,
+                         bool notify) {
+  const auto user_root = WeaselUserDataPath();
+  auto vals = np::load_plugin_settings(user_root, plugin_id);
+  vals[key] = val;
+  np::save_plugin_settings(user_root, plugin_id, vals);
+  nova::bump_plugins_gen();
+  if (notify)
+    notify_server();
+}
+
+void rebuild_setting_ctrls(const np::Plugin* p) {
+  if (!p || !p->usable() || p->settings.empty()) {
+    clear_setting_ctrls();
+    return;
+  }
+  if (p->id == g->settings_plugin_id && !g->setting_ctrls.empty())
+    return;
+  clear_setting_ctrls();
+  g->settings_plugin_id = p->id;
+  const auto saved = np::load_plugin_settings(WeaselUserDataPath(), p->id);
+  const size_t limit = (std::min<size_t>)(p->settings.size(), 64);
+  for (size_t i = 0; i < limit; ++i) {
+    const auto& spec = p->settings[i];
+    auto it = saved.find(spec.key);
+    const std::string cur = (it != saved.end()) ? it->second : spec.default_value;
+    SettingCtrl sc;
+    sc.spec = spec;
+    const int cid = IDC_SETTING_BASE + static_cast<int>(i);
+    if (spec.type == "bool") {
+      sc.control = create_ctrl(L"BUTTON", w(spec.label).c_str(),
+                               BS_AUTOCHECKBOX | WS_TABSTOP, cid);
+      Button_SetCheck(sc.control, (cur == "true" || cur == "1") ? BST_CHECKED : BST_UNCHECKED);
+    } else if (spec.type == "slider") {
+      sc.label = create_ctrl(L"STATIC", w(spec.label).c_str(), SS_LEFT | SS_NOPREFIX);
+      sc.control = create_ctrl(TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_AUTOTICKS | WS_TABSTOP, cid);
+      sc.slider_scale = (spec.step > 0 && spec.step < 1.0) ? 10 : 1;
+      if (spec.step > 0 && spec.step < 0.1)
+        sc.slider_scale = 100;
+      const int rmin = static_cast<int>(std::llround(spec.min_value * sc.slider_scale));
+      const int rmax = static_cast<int>(std::llround(spec.max_value * sc.slider_scale));
+      double num = spec.min_value;
+      try {
+        num = std::stod(cur);
+      } catch (...) {
+        num = np::detail::parse_finite_number(spec.default_value).value_or(spec.min_value);
+      }
+      if (num < spec.min_value)
+        num = spec.min_value;
+      if (num > spec.max_value)
+        num = spec.max_value;
+      const int rpos = static_cast<int>(std::llround(num * sc.slider_scale));
+      SendMessageW(sc.control, TBM_SETRANGE, TRUE, MAKELPARAM(rmin, rmax));
+      if (spec.step > 0) {
+        const int freq = (std::max)(1, static_cast<int>(std::llround(spec.step * sc.slider_scale)));
+        SendMessageW(sc.control, TBM_SETTICFREQ, freq, 0);
+        SendMessageW(sc.control, TBM_SETPAGESIZE, 0, freq);
+      }
+      SendMessageW(sc.control, TBM_SETPOS, TRUE, rpos);
+      const std::string formatted = format_slider_val(spec, num);
+      std::wstring vtext = w(formatted);
+      if (!spec.unit.empty())
+        vtext += L" " + w(spec.unit);
+      sc.value_lbl = create_ctrl(L"STATIC", vtext.c_str(), SS_RIGHT | SS_NOPREFIX);
+    } else if (spec.type == "select") {
+      sc.label = create_ctrl(L"STATIC", w(spec.label).c_str(), SS_LEFT | SS_NOPREFIX);
+      sc.control = create_ctrl(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, cid);
+      int sel = 0;
+      for (size_t oi = 0; oi < spec.options.size(); ++oi) {
+        SendMessageW(sc.control, CB_ADDSTRING, 0, (LPARAM)w(spec.options[oi].title).c_str());
+        if (spec.options[oi].value == cur)
+          sel = static_cast<int>(oi);
+      }
+      if (!spec.options.empty())
+        SendMessageW(sc.control, CB_SETCURSEL, sel, 0);
+    }
+    if (!spec.hint.empty()) {
+      sc.hint_lbl = create_ctrl(L"STATIC", w(spec.hint).c_str(), SS_LEFT | SS_NOPREFIX);
+    }
+    g->setting_ctrls.push_back(sc);
+  }
+}
+
 void update_details() {
   const np::Plugin* p = selected_plugin();
   if (!p) {
+    clear_setting_ctrls();
     SetWindowTextW(g->title, L"Nova 插件");
     g->desc_text = L"在左侧选择一个插件查看详情与说明文档。内置插件只能开关，不能删除。";
     g->meta_text.clear();
@@ -358,6 +535,8 @@ void update_details() {
   EnableWindow(g->open_homepage_btn, is_http_url(p->homepage) ? TRUE : FALSE);
   EnableWindow(g->open_plugin_dir_btn, !p->dir.empty() ? TRUE : FALSE);
   EnableWindow(g->delete_btn, !p->builtin ? TRUE : FALSE);
+
+  rebuild_setting_ctrls(p);
 
   if (p->readme.empty()) {
     SetWindowTextW(g->readme, L"该插件未提供说明文档（README.md）。");
@@ -689,6 +868,9 @@ void build() {
                                        IDC_OPEN_PLUGIN_DIR);
   g->delete_btn = create_ctrl(L"BUTTON", L"删除",
                               BS_PUSHBUTTON | WS_TABSTOP, IDC_DELETE);
+  g->settings_hdr = create_ctrl(L"STATIC", L"插件设置",
+                                SS_LEFT | SS_NOPREFIX, 0, g->bold);
+  ShowWindow(g->settings_hdr, SW_HIDE);
   g->readme = create_ctrl(L"EDIT", L"",
                           ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL |
                               WS_VSCROLL | WS_BORDER | WS_TABSTOP,
@@ -724,12 +906,51 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         on_list_changed((const NMLISTVIEW*)lp);
       break;
     }
+    case WM_HSCROLL: {
+      if (g && lp && !g->settings_plugin_id.empty()) {
+        HWND src = (HWND)lp;
+        for (auto& sc : g->setting_ctrls) {
+          if (sc.control == src && sc.spec.type == "slider") {
+            const int pos = static_cast<int>(SendMessageW(src, TBM_GETPOS, 0, 0));
+            const double val = static_cast<double>(pos) / sc.slider_scale;
+            const std::string formatted = format_slider_val(sc.spec, val);
+            std::wstring vtext = w(formatted);
+            if (!sc.spec.unit.empty())
+              vtext += L" " + w(sc.spec.unit);
+            if (sc.value_lbl)
+              SetWindowTextW(sc.value_lbl, vtext.c_str());
+            const bool done = LOWORD(wp) != TB_THUMBTRACK;
+            save_single_setting(g->settings_plugin_id, sc.spec.key, formatted, done);
+            return 0;
+          }
+        }
+      }
+      break;
+    }
     case WM_COMMAND: {
       const int id = LOWORD(wp);
       const int code = HIWORD(wp);
       if (id == IDC_SEARCH && code == EN_CHANGE) {
         populate_list();
         return 0;
+      }
+      if (g && id >= IDC_SETTING_BASE &&
+          id < IDC_SETTING_BASE + static_cast<int>(g->setting_ctrls.size()) &&
+          !g->settings_plugin_id.empty()) {
+        auto& sc = g->setting_ctrls[id - IDC_SETTING_BASE];
+        if (sc.spec.type == "bool" && code == BN_CLICKED) {
+          const bool on = Button_GetCheck(sc.control) == BST_CHECKED;
+          save_single_setting(g->settings_plugin_id, sc.spec.key, on ? "true" : "false", true);
+          return 0;
+        }
+        if (sc.spec.type == "select" && code == CBN_SELCHANGE) {
+          const int sel = static_cast<int>(SendMessageW(sc.control, CB_GETCURSEL, 0, 0));
+          if (sel >= 0 && static_cast<size_t>(sel) < sc.spec.options.size()) {
+            save_single_setting(g->settings_plugin_id, sc.spec.key,
+                                sc.spec.options[sel].value, true);
+          }
+          return 0;
+        }
       }
       if (code != BN_CLICKED)
         break;
@@ -877,7 +1098,8 @@ int Show(const std::wstring& import_path) {
   }
 
   INITCOMMONCONTROLSEX icc = {
-      sizeof(icc), ICC_STANDARD_CLASSES | ICC_LISTVIEW_CLASSES};
+      sizeof(icc),
+      ICC_STANDARD_CLASSES | ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES};
   InitCommonControlsEx(&icc);
 
   HINSTANCE inst = GetModuleHandle(NULL);

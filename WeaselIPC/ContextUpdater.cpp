@@ -62,6 +62,8 @@ void ContextUpdater::Store(Deserializer::KeyType const& k,
     } else if (k[2] == L"qp_caret") {
       nova.qp_caret = v;
       nova.has_caret = true;
+    } else if (k[2] == L"idle_ms") {
+      nova.idle_ms = _wtoi(v.c_str());
     }
     return;
   }

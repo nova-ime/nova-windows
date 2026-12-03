@@ -131,6 +131,25 @@ void WeaselPanel::_ClearTimers() {
     ::KillTimer(m_hWnd, AUTOHIDE_TIMER);
     m_autoHideTimer = 0;
   }
+  if (m_idleTimer) {
+    ::KillTimer(m_hWnd, IDLE_TIMER);
+    m_idleTimer = 0;
+  }
+}
+
+void WeaselPanel::_UpdateIdleTimer() {
+  if (!m_hWnd)
+    return;
+  if (m_idleTimer) {
+    ::KillTimer(m_hWnd, IDLE_TIMER);
+    m_idleTimer = 0;
+  }
+  if (!m_in_server && !m_preview_mode && m_status.composing &&
+      m_ctx.nova.idle_ms > 0) {
+    const UINT ms = (std::min<UINT>)(
+        10000U, (std::max<UINT>)(50U, static_cast<UINT>(m_ctx.nova.idle_ms)));
+    m_idleTimer = ::SetTimer(m_hWnd, IDLE_TIMER, ms, NULL);
+  }
 }
 
 void WeaselPanel::ShowWithTimeout(size_t millisec) {
@@ -151,6 +170,10 @@ bool WeaselPanel::IsCountingDown() const {
 }
 
 void WeaselPanel::ShowWindow(int nCmdShow) {
+  if (nCmdShow == SW_HIDE && m_idleTimer && m_hWnd) {
+    ::KillTimer(m_hWnd, IDLE_TIMER);
+    m_idleTimer = 0;
+  }
   ::ShowWindow(m_hWnd, nCmdShow);
   if (m_pD2D) {
     if (nCmdShow != SW_HIDE) {
@@ -369,6 +392,7 @@ void WeaselPanel::Refresh() {
   }
   if (_NovaWanted()) {
     _RefreshNova();
+    _UpdateIdleTimer();
     return;
   }
   m_nova_active = false;
@@ -391,6 +415,7 @@ void WeaselPanel::Refresh() {
   } else {
     _Reposition();
   }
+  _UpdateIdleTimer();
   RedrawWindow();
 }
 
@@ -1481,6 +1506,12 @@ LRESULT WeaselPanel::MsgHandler(HWND hwnd,
         m_autoHideTimer = 0;
         // hide the panel on auto-hide
         ShowWindow(SW_HIDE);
+        return 0;
+      } else if (wParam == IDLE_TIMER) {
+        ::KillTimer(m_hWnd, IDLE_TIMER);
+        m_idleTimer = 0;
+        if (m_novaCallback && m_status.composing)
+          m_novaCallback(NOVA_ACT_IDLE, 0);
         return 0;
       }
   }

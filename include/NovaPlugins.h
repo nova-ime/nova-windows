@@ -295,6 +295,7 @@ struct Manifest {
   std::map<std::string, std::string> scalars;
   std::map<std::string, std::vector<std::string>> lists;
   std::map<std::string, std::map<std::string, std::string>> maps;
+  std::map<std::string, std::vector<std::string>> map_keys;
   std::vector<std::string> keys;
 
   const std::string* get(const std::string& key) const {
@@ -342,6 +343,29 @@ inline std::string scalar(const std::string& s) {
 
 enum class FlowKind { kScalar, kList, kMap, kBad };
 
+inline std::vector<std::string> split_flow_items(const std::string& s) {
+  std::vector<std::string> out;
+  std::string buf;
+  char quote = 0;
+  for (char c : s) {
+    if (quote) {
+      if (c == quote)
+        quote = 0;
+      buf += c;
+    } else if (c == '"' || c == '\'') {
+      quote = c;
+      buf += c;
+    } else if (c == ',') {
+      out.push_back(buf);
+      buf.clear();
+    } else {
+      buf += c;
+    }
+  }
+  out.push_back(buf);
+  return out;
+}
+
 inline FlowKind flow(const std::string& s, std::string* sc, std::vector<std::string>* list,
                      std::map<std::string, std::string>* map) {
   const std::string t = trim(s);
@@ -349,7 +373,7 @@ inline FlowKind flow(const std::string& s, std::string* sc, std::vector<std::str
     const std::string inner = trim(t.substr(1, t.size() - 2));
     list->clear();
     if (!inner.empty())
-      for (const auto& part : split(inner, ','))
+      for (const auto& part : split_flow_items(inner))
         list->push_back(scalar(part));
     return FlowKind::kList;
   }
@@ -357,7 +381,7 @@ inline FlowKind flow(const std::string& s, std::string* sc, std::vector<std::str
     const std::string inner = trim(t.substr(1, t.size() - 2));
     map->clear();
     if (!inner.empty()) {
-      for (const auto& part : split(inner, ',')) {
+      for (const auto& part : split_flow_items(inner)) {
         const size_t colon = part.find(':');
         if (colon == std::string::npos)
           return FlowKind::kBad;
@@ -368,6 +392,43 @@ inline FlowKind flow(const std::string& s, std::string* sc, std::vector<std::str
   }
   *sc = scalar(t);
   return FlowKind::kScalar;
+}
+
+inline std::optional<std::map<std::string, std::string>> inline_map(const std::string& s) {
+  std::string sc;
+  std::vector<std::string> list;
+  std::map<std::string, std::string> map;
+  if (flow(s, &sc, &list, &map) == FlowKind::kMap)
+    return map;
+  return std::nullopt;
+}
+
+inline std::optional<double> parse_finite_number(const std::string& s) {
+  if (s.empty())
+    return std::nullopt;
+  size_t i = 0;
+  if (s[i] == '-')
+    ++i;
+  if (i >= s.size() || s[i] < '0' || s[i] > '9')
+    return std::nullopt;
+  while (i < s.size() && s[i] >= '0' && s[i] <= '9')
+    ++i;
+  if (i < s.size()) {
+    if (s[i] != '.')
+      return std::nullopt;
+    ++i;
+    if (i >= s.size() || s[i] < '0' || s[i] > '9')
+      return std::nullopt;
+    while (i < s.size() && s[i] >= '0' && s[i] <= '9')
+      ++i;
+  }
+  if (i != s.size())
+    return std::nullopt;
+  try {
+    return std::stod(s);
+  } catch (...) {
+    return std::nullopt;
+  }
 }
 
 }  // namespace detail
@@ -457,15 +518,20 @@ inline Manifest parse_manifest(const std::string& input, std::vector<std::string
       errors->push_back(u8"manifest.yaml 第 " + n + u8" 行：应为「键: 值」");
       continue;
     }
-    if (pending.erase(p))
+    if (pending.erase(p)) {
       m.maps[p] = {};
+      m.map_keys[p] = {};
+    }
     auto it = m.maps.find(p);
     if (it == m.maps.end()) {
       errors->push_back(u8"manifest.yaml 第 " + n + u8" 行：" + p + u8" 下混了列表和映射");
       continue;
     }
     // 映射的值原样记成字符串（keymap 里的 {zh: v} 只给键位图用，这里不展开）。
-    it->second[detail::scalar(body.substr(0, colon))] = detail::scalar(body.substr(colon + 1));
+    const std::string sub_key = detail::scalar(body.substr(0, colon));
+    if (!it->second.count(sub_key))
+      m.map_keys[p].push_back(sub_key);
+    it->second[sub_key] = detail::scalar(body.substr(colon + 1));
   }
   for (const auto& key : pending)
     m.scalars[key] = "";
@@ -651,6 +717,7 @@ struct Check {
       if (!valid_file_name(kv.first))
         errors.push_back(u8"文件名 " + kv.first + u8" 不合规（不能有子文件夹）");
     check_files(files);
+    check_settings();
     const char* need = type == "shuangpin" ? "keys.tsv"
                      : type == "aux"       ? "aux.tsv"
                      : type == "table"     ? "table.tsv"
@@ -1273,6 +1340,113 @@ struct Check {
     }
   }
 
+  static bool valid_setting_key(const std::string& s) {
+    if (s.empty() || s.size() > 64)
+      return false;
+    for (char c : s) {
+      const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+      if (!ok)
+        return false;
+    }
+    return true;
+  }
+
+  static std::optional<double> parse_finite_number(const std::string& s) {
+    return detail::parse_finite_number(s);
+  }
+
+  void check_settings() {
+    if (!manifest.has("settings"))
+      return;
+    auto map_it = manifest.maps.find("settings");
+    if (map_it == manifest.maps.end() || map_it->second.empty()) {
+      errors.push_back(u8"settings 应为非空映射");
+      return;
+    }
+    const auto& raw = map_it->second;
+    std::vector<std::string> ordered;
+    auto mk_it = manifest.map_keys.find("settings");
+    if (mk_it != manifest.map_keys.end()) {
+      ordered = mk_it->second;
+    } else {
+      for (const auto& kv : raw)
+        ordered.push_back(kv.first);
+    }
+    for (const auto& key : ordered) {
+      auto rv = raw.find(key);
+      if (rv == raw.end())
+        continue;
+      if (!valid_setting_key(key)) {
+        errors.push_back(u8"settings 的键只能用字母、数字和 _：" + key);
+        continue;
+      }
+      auto spec_opt = detail::inline_map(rv->second);
+      if (!spec_opt) {
+        errors.push_back(u8"settings." + key + u8" 应为 {...} 映射");
+        continue;
+      }
+      const auto& spec = *spec_opt;
+      auto get_s = [&](const char* k) -> std::string {
+        auto it = spec.find(k);
+        return it == spec.end() ? "" : it->second;
+      };
+      const std::string stype = get_s("type");
+      if (stype != "bool" && stype != "slider" && stype != "select") {
+        errors.push_back(u8"settings." + key + u8" 的 type 只能是 bool、slider 或 select，现在是 " + stype);
+        continue;
+      }
+      const std::string label = get_s("label");
+      if (label.empty())
+        errors.push_back(u8"settings." + key + u8" 缺少 label");
+      if (stype == "bool") {
+        const std::string dval = get_s("default");
+        if (dval != "true" && dval != "false")
+          errors.push_back(u8"settings." + key + u8" 的 default 只能是 true 或 false，现在是 " + dval);
+      } else if (stype == "slider") {
+        const auto vmin = parse_finite_number(get_s("min"));
+        const auto vmax = parse_finite_number(get_s("max"));
+        const auto vdef = parse_finite_number(get_s("default"));
+        if (!vmin || !vmax || !vdef || !(*vmin < *vmax) || *vdef < *vmin || *vdef > *vmax) {
+          errors.push_back(u8"settings." + key +
+                           u8" 的 min、max、default 应为有效数字且满足 min <= default <= max");
+        }
+        const std::string step_raw = get_s("step");
+        if (!step_raw.empty()) {
+          const auto vstep = parse_finite_number(step_raw);
+          if (!vstep || *vstep <= 0)
+            errors.push_back(u8"settings." + key + u8" 的 step 应为正数，现在是 " + step_raw);
+        }
+      } else if (stype == "select") {
+        const std::string opts_raw = get_s("options");
+        std::set<std::string> seen_vals;
+        bool ok = !opts_raw.empty();
+        if (ok) {
+          for (const auto& item : split(opts_raw, '|')) {
+            const size_t colon = item.find(':');
+            if (colon == std::string::npos) {
+              ok = false;
+              break;
+            }
+            const std::string ov = trim(item.substr(0, colon));
+            const std::string ot = trim(item.substr(colon + 1));
+            if (ov.empty() || ot.empty() || seen_vals.count(ov)) {
+              ok = false;
+              break;
+            }
+            seen_vals.insert(ov);
+          }
+        }
+        if (!ok) {
+          errors.push_back(u8"settings." + key + u8" 的 options 应为「值:名称|值:名称」");
+        } else {
+          const std::string dval = get_s("default");
+          if (!seen_vals.count(dval))
+            errors.push_back(u8"settings." + key + u8" 的 default 不在 options 里：" + dval);
+        }
+      }
+    }
+  }
+
   static bool is_unit_open_float(const std::string& s) {
     const size_t dot = s.find('.');
     if (dot == std::string::npos || dot == 0 || dot + 1 == s.size())
@@ -1336,6 +1510,83 @@ struct Check {
 
 // MARK: - 插件
 
+struct PluginSettingOption {
+  std::string value;
+  std::string title;
+};
+
+struct PluginSetting {
+  std::string key;
+  std::string type;  // "bool" | "slider" | "select"
+  std::string label;
+  std::string default_value;
+  double min_value = 0.0;
+  double max_value = 1.0;
+  double step = 0.0;
+  std::string unit;
+  std::string hint;
+  std::vector<PluginSettingOption> options;
+};
+
+inline std::vector<PluginSetting> parse_plugin_settings(const Manifest& m) {
+  std::vector<PluginSetting> out;
+  auto map_it = m.maps.find("settings");
+  if (map_it == m.maps.end() || map_it->second.empty())
+    return out;
+  const auto& raw = map_it->second;
+  std::vector<std::string> ordered;
+  auto mk_it = m.map_keys.find("settings");
+  if (mk_it != m.map_keys.end()) {
+    ordered = mk_it->second;
+  } else {
+    for (const auto& kv : raw)
+      ordered.push_back(kv.first);
+  }
+  for (const auto& key : ordered) {
+    auto rv = raw.find(key);
+    if (rv == raw.end())
+      continue;
+    auto spec_opt = detail::inline_map(rv->second);
+    if (!spec_opt)
+      continue;
+    const auto& spec = *spec_opt;
+    auto get_s = [&](const char* k) -> std::string {
+      auto it = spec.find(k);
+      return it == spec.end() ? "" : it->second;
+    };
+    const std::string stype = get_s("type");
+    const std::string label = get_s("label");
+    if (label.empty() || (stype != "bool" && stype != "slider" && stype != "select"))
+      continue;
+    PluginSetting s;
+    s.key = key;
+    s.type = stype;
+    s.label = label;
+    s.default_value = get_s("default");
+    s.min_value = detail::parse_finite_number(get_s("min")).value_or(0.0);
+    s.max_value = detail::parse_finite_number(get_s("max")).value_or(1.0);
+    s.step = detail::parse_finite_number(get_s("step")).value_or(0.0);
+    s.unit = get_s("unit");
+    s.hint = get_s("hint");
+    if (stype == "select") {
+      const std::string opts_raw = get_s("options");
+      if (!opts_raw.empty()) {
+        for (const auto& item : split(opts_raw, '|')) {
+          const size_t colon = item.find(':');
+          if (colon == std::string::npos)
+            continue;
+          const std::string ov = trim(item.substr(0, colon));
+          const std::string ot = trim(item.substr(colon + 1));
+          if (!ov.empty() && !ot.empty())
+            s.options.push_back({ov, ot});
+        }
+      }
+    }
+    out.push_back(std::move(s));
+  }
+  return out;
+}
+
 struct Plugin {
   std::string id;
   std::string type;
@@ -1348,6 +1599,7 @@ struct Plugin {
   std::string description;       // 设置里名字后面的一句说明（可选）
   std::string label;             // 辅助码插件生成词库时写在文件头里的名字（可选，没有时用 name）
   std::string readme;            // 可选的插件说明文档（README.md）
+  std::vector<PluginSetting> settings;  // 声明式插件设置项（manifest 的 settings:）
   std::string model_arch;        // 模型架构（gpt2 | llama | qwen2 | qwen3 | qwen35，type == "model" 时有效）
   std::string model_tau;         // 模型阈值 tau（可选）
   std::string model_repick_tau;  // 重选阈值 repick_tau（可选）
@@ -1454,6 +1706,7 @@ inline Plugin make_plugin(const std::string& folder, const fs::path& dir, bool b
       p.readme = starts_with(it->second, "\xEF\xBB\xBF") ? it->second.substr(3) : it->second;
     }
   }
+  p.settings = parse_plugin_settings(m);
   if (p.type == "model") {
     p.model_arch = m.str("arch", "gpt2");
     p.model_tau = m.str("tau");
@@ -1685,6 +1938,70 @@ inline bool is_enabled(const std::map<std::string, bool>& choices, const std::st
   if (type == "model")
     return false;
   return builtin ? default_on(id) : true;
+}
+
+// 读写 <user_data_dir>/plugin_settings/<plugin_id>.tsv（UTF-8，每行 key\tvalue）。
+inline std::map<std::string, std::string> load_plugin_settings(const fs::path& user_data_dir,
+                                                               const std::string& plugin_id) {
+  std::map<std::string, std::string> out;
+  if (!valid_id(plugin_id) || user_data_dir.empty())
+    return out;
+  std::string text;
+  if (!read_file(user_data_dir / "plugin_settings" / fs::u8path(plugin_id + ".tsv"), &text) || !valid_utf8(text))
+    return out;
+  if (starts_with(text, "\xEF\xBB\xBF"))
+    text = text.substr(3);
+  for (auto line : split(text, '\n')) {
+    if (!line.empty() && line.back() == '\r')
+      line.pop_back();
+    if (line.empty() || line[0] == '#')
+      continue;
+    const size_t tab = line.find('\t');
+    if (tab == std::string::npos || tab == 0)
+      continue;
+    out[line.substr(0, tab)] = line.substr(tab + 1);
+  }
+  return out;
+}
+
+inline bool save_plugin_settings(const fs::path& user_data_dir,
+                                 const std::string& plugin_id,
+                                 const std::map<std::string, std::string>& values) {
+  if (!valid_id(plugin_id) || user_data_dir.empty())
+    return false;
+  std::error_code ec;
+  const fs::path dir = user_data_dir / "plugin_settings";
+  fs::create_directories(dir, ec);
+  if (ec)
+    return false;
+  std::string content;
+  for (const auto& kv : values) {
+    if (kv.first.empty())
+      continue;
+    std::string clean;
+    for (char c : kv.second) {
+      if (c == '\r')
+        continue;
+      clean += (c == '\n' || c == '\t') ? ' ' : c;
+    }
+    content += kv.first + "\t" + clean + "\n";
+  }
+  const fs::path target = dir / fs::u8path(plugin_id + ".tsv");
+  const fs::path tmp = dir / fs::u8path(plugin_id + ".tsv.tmp");
+  if (!write_file(tmp, content))
+    return false;
+  fs::rename(tmp, target, ec);
+  if (ec) {
+    ec.clear();
+    fs::remove(target, ec);
+    ec.clear();
+    fs::rename(tmp, target, ec);
+    if (ec) {
+      fs::remove(tmp, ec);
+      return false;
+    }
+  }
+  return true;
 }
 
 }  // namespace nova_plugins

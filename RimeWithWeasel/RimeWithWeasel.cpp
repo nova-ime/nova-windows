@@ -58,6 +58,9 @@ static bool FillNovaData(RimeSessionId session_id, NovaData& nova) {
   nova.has_raw = NovaProperty(session_id, "nova_qp_raw", 4096, nova.qp_raw);
   nova.has_map = NovaProperty(session_id, "nova_qp_map", 16384, nova.qp_map);
   nova.has_caret = NovaProperty(session_id, "nova_qp_caret", 64, nova.qp_caret);
+  std::wstring idle_str;
+  if (NovaProperty(session_id, "nova_idle_ms", 32, idle_str) && !idle_str.empty())
+    nova.idle_ms = _wtoi(idle_str.c_str());
   const char* input = rime_api->get_input(session_id);
   nova.input = input ? string_to_wstring(input, CP_UTF8) : std::wstring();
   nova.on = true;
@@ -498,6 +501,11 @@ bool RimeWithWeaselHandler::NovaAction(int kind,
                              std::to_string(value).c_str());
       res = rime_api->process_key(session, kKeyF20, 0);
       break;
+    case NOVA_ACT_IDLE:
+      // 钩子插件停顿刷新：前端计时器到期后置 nova_idle_fired 并触发 F20。
+      rime_api->set_property(session, "nova_idle_fired", "1");
+      res = rime_api->process_key(session, kKeyF20, 0);
+      break;
     default:
       return false;
   }
@@ -677,6 +685,8 @@ void RimeWithWeaselHandler::_ApplyNovaOptions(RimeSessionId session_id) {
                          m_nova_layout_type.c_str());
   rime_api->set_property(session_id, "nova_layout_dir",
                          m_nova_layout_dir.c_str());
+  rime_api->set_property(session_id, "nova_user_lua_dir",
+                         m_nova_user_lua_dir.c_str());
   rime_api->set_property(session_id, "nova_dicts", m_nova_dicts.c_str());
   rime_api->set_property(session_id, "nova_hooks", m_nova_hooks.c_str());
   rime_api->set_property(session_id, "nova_phrases_dirs",
@@ -742,7 +752,14 @@ void RimeWithWeaselHandler::_NovaResolveLayout() {
   m_nova_layout = wtou8(stored);
 
   const auto builtin = WeaselSharedDataPath() / L"plugins";
-  const auto user = WeaselUserDataPath() / L"plugins";
+  const auto user_root = WeaselUserDataPath();
+  const auto user = user_root / L"plugins";
+  {
+    std::error_code dir_ec;
+    std::filesystem::create_directories(user_root / L"plugin_data", dir_ec);
+    std::filesystem::create_directories(user_root / L"plugin_settings", dir_ec);
+  }
+  m_nova_user_lua_dir = NovaLuaPath(user_root);
   // 词库插件（type: dict）和脚本钩子插件（type: hook）等：收集启用的目录传给 lua；语言模型取首个启用的模型。
   std::map<std::string, bool> enabled_map;
   for (const auto& kv : nova::plugin_choices())
@@ -1279,6 +1296,10 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
         if (nova.has_caret)
           body.append(L"ctx.nova.qp_caret=")
               .append(escape_string(nova.qp_caret))
+              .append(L"\n");
+        if (nova.idle_ms > 0)
+          body.append(L"ctx.nova.idle_ms=")
+              .append(std::to_wstring(nova.idle_ms))
               .append(L"\n");
       }
     }

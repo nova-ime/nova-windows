@@ -49,7 +49,8 @@ enum NovaActionKind {
   NOVA_ACT_FOCUS = 2,   // unused on the wire (client maps it to CURSOR)
   NOVA_ACT_CURSOR = 3,  // move raw-letter cursor before letter `value`
   NOVA_ACT_PAGE = 4,    // value 1 = page up, 0 = page down
-  NOVA_ACT_LETTER = 5   // quanpin: move pinyin cursor before pinyin letter `value`
+  NOVA_ACT_LETTER = 5,  // quanpin: move pinyin cursor before pinyin letter `value`
+  NOVA_ACT_IDLE = 6     // hook idle timer fired (`nova_idle_ms`)
 };
 
 struct PipeMessage {

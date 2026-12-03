@@ -131,4 +131,28 @@ make("model-bad-fields", mdl("model-bad-fields", "arch: bert\ntokenizer: missing
 make("model-bad-tok", mdl("model-bad-tok", "tokenizer: ../evil.json\ncontext: -5\ntau: 1.5\nrepick_tau: abc\n"),
      {"model.gguf": b"GGUF\x03\x00\x00\x00"})
 make("non-model-gguf", sp("non-model-gguf"), {"keys.tsv": FLYPY, "extra.gguf": b"GGUF", "tok.json": "{}"})
+
+# 声明式 settings 与 hook v2
+def hk(id_, extra=""):
+    return f"id: {id_}\ntype: hook\nname: 测试 {id_}\nversion: 1.0.0\nauthor: 测试\nlicense: MIT\n{extra}"
+
+make("hook-settings-ok",
+     hk("hook-settings-ok",
+        'settings:\n'
+        '  flag_a: {type: bool, label: "开关,带逗号", default: true}\n'
+        '  delay_s: {type: slider, label: "停顿时间", min: 0, max: 5, step: 0.5, default: 2.0, unit: "秒"}\n'
+        '  mode: {type: select, label: "模式", options: "f8:F8 键|none:关闭", default: "f8"}\n'),
+     {"hook.lua": "return {}\n"})
+make("hook-settings-empty", hk("hook-settings-empty", "settings:\n"), {"hook.lua": "return {}\n"})
+make("hook-settings-bad",
+     hk("hook-settings-bad",
+        'settings:\n'
+        '  bad-key: {type: bool, label: "x", default: true}\n'
+        '  not_map: plain_scalar\n'
+        '  bad_type: {type: color, label: "颜色"}\n'
+        '  no_lbl: {type: bool, default: maybe}\n'
+        '  bad_slider: {type: slider, label: "滑块", min: 5, max: 2, step: -1, default: 3}\n'
+        '  bad_select1: {type: select, label: "选择1", options: "broken", default: "a"}\n'
+        '  bad_select2: {type: select, label: "选择2", options: "a:甲|b:乙", default: "c"}\n'),
+     {"hook.lua": "return {}\n"})
 print(f"{len(list(OUT.iterdir()))} 个插件文件夹：{OUT}")
