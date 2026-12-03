@@ -54,7 +54,13 @@ class CCandidateList : public ITfIntegratableCandidateListUIElement,
   void DestroyAll();
   void StartUI();
   void EndUI();
-  bool IsUILess() const { return _uiStarted && !_pbShow; }
+  // 宿主通过 ITfUIElementSink 声明隐藏输入法 UI（_pbShow == FALSE），且未触发假 UI-less 回退。
+  bool IsUILess() const { return _uiStarted && !_pbShow && !_fakeUILess; }
+  // 已确认宿主在 UpdateUIElement 中实际拉取过候选（真 UI-less 游戏）。
+  bool IsConfirmedTrueUILess() const { return IsUILess() && _uiElementQueried; }
+  // 宿主接管了 ITfUIElementSink（无论真假 UI-less，均同步一份预编辑到 TSF composition 以保底）。
+  bool HasUILessSink() const { return _uiStarted && !_pbShow; }
+  size_t CandidateCount() const;
 
   com_ptr<ITfContext> GetContextDocument();
   bool GetIsReposition() {
@@ -87,6 +93,8 @@ class CCandidateList : public ITfIntegratableCandidateListUIElement,
 
   BOOL _pbShow;
   bool _uiStarted = false;
+  mutable bool _uiElementQueried = false;
+  bool _fakeUILess = false;
   weasel::UIStyle _style;
   bool _ui_warmed_up = false;
 

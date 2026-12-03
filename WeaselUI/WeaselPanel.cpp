@@ -199,7 +199,13 @@ void WeaselPanel::ReleaseAllResources() {
 }
 
 void WeaselPanel::MoveTo(RECT rc) {
-  if (m_hWnd && m_nova_active) {
+  if (!m_hWnd) {
+    m_inputPos = rc;
+    m_inputPos.bottom += 6;
+    m_nova_anchored = false;
+    return;
+  }
+  if (m_nova_active) {
     // The Nova panel stays where it was anchored for the whole composition.
     // A hidden panel means the last composition is over (the client may hide
     // it on commit without sending an empty context), so take the new caret.
@@ -216,8 +222,12 @@ void WeaselPanel::MoveTo(RECT rc) {
     }
     return;
   }
-  if (!m_hWnd || !m_layout)
+  if (!m_layout) {
+    m_inputPos = rc;
+    m_inputPos.bottom += 6;
+    m_nova_anchored = false;
     return;
+  }
   m_redraw_by_monitor_change = false;
   bool should_reset_sticky =
       (m_ctx.empty() || (abs(rc.left - m_inputPos.left) > 50) ||
@@ -333,8 +343,13 @@ void WeaselPanel::_UpdateHideCandidates() {
 }
 
 void WeaselPanel::Refresh() {
-  if (!m_hWnd)
+  if (!m_hWnd || m_in_refresh)
     return;
+  struct RefreshScope {
+    bool& flag;
+    RefreshScope(bool& f) : flag(f) { flag = true; }
+    ~RefreshScope() { flag = false; }
+  } refresh_scope(m_in_refresh);
   if (!m_pD2D)
     m_pD2D = std::make_shared<D2D>(m_style);
   m_pD2D->AttachWindow(m_hWnd);
@@ -398,14 +413,17 @@ NovaRenderer::Style WeaselPanel::_NovaStyle() const {
 }
 
 void WeaselPanel::_RefreshNova() {
-  const double scale = m_pD2D->m_dpiScaleLayout;
   RECT work{0, 0, 1920, 1080};
   if (HMONITOR mon = MonitorFromRect(&m_inputPos, MONITOR_DEFAULTTONEAREST)) {
+    // 多显示器混合 DPI（如主屏 100% + 副屏 200%）：先按目标屏幕有效 DPI 更新缩放比，
+    // 再计算布局与窗口尺寸，避免跨屏首帧拿旧屏幕 DPI 算错大小与位置（rime/weasel#28、#1966）。
+    m_pD2D->UpdateDpiForMonitor(mon);
     MONITORINFO info;
     info.cbSize = sizeof(MONITORINFO);
     if (GetMonitorInfo(mon, &info))
       work = info.rcWork;
   }
+  const double scale = m_pD2D->m_dpiScaleLayout;
   const NovaRenderer::Style style = _NovaStyle();
   if (!m_nova_anchored) {
     // Same placement rules as the Mac panel: the tree's left edge sits at the
@@ -1436,6 +1454,8 @@ LRESULT WeaselPanel::MsgHandler(HWND hwnd,
     case WM_LBUTTONDOWN:
       return OnLeftClickDown(uMsg, wParam, lParam);
     case WM_DPICHANGED:
+      if (m_in_refresh)
+        return 0;
       if (lParam) {
         const auto* rc = reinterpret_cast<const RECT*>(lParam);
         ::SetWindowPos(hwnd, nullptr, rc->left, rc->top, rc->right - rc->left,

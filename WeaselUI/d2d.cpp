@@ -4,6 +4,7 @@
 #include <VersionHelpers.hpp>
 #include <wincodec.h>
 #include <algorithm>
+#include <atomic>
 #include <regex>
 #include <NovaDiagLog.h>
 
@@ -11,6 +12,8 @@
 
 namespace weasel {
 namespace {
+std::atomic<bool> g_processTerminating{false};
+
 UINT GetDpiForWindowCompat(HWND hwnd) {
   if (!hwnd)
     return 0;
@@ -23,12 +26,34 @@ UINT GetDpiForWindowCompat(HWND hwnd) {
 
 // DeviceResources implementation moved from cpp to header; provide definitions
 // here
+void MarkProcessTerminating() {
+  DeviceResources::MarkProcessTerminating();
+}
+
 DeviceResources& DeviceResources::Get() {
   static DeviceResources instance;
   return instance;
 }
 
+void DeviceResources::MarkProcessTerminating() {
+  g_processTerminating.store(true, std::memory_order_relaxed);
+}
+
+bool DeviceResources::IsProcessTerminating() {
+  return g_processTerminating.load(std::memory_order_relaxed);
+}
+
 DeviceResources::DeviceResources() : initialized(false) {}
+
+DeviceResources::~DeviceResources() {
+  // ~DeviceResources 仅在 DLL 卸载（Loader Lock 内）执行；常规会话释放已由
+  // WeaselTSF::Deactivate() -> DestroyAll() -> Reset() 在锁外完成。
+  // 此处绝不能调用 D3D11/DXGI/DComp/DWrite/WIC 的 Release()，否则会触发
+  // rime/weasel#1972 退出死锁或野指针崩溃。
+  DetachAllWithoutRelease(direct3dDevice, dxgiDevice, dxFactory, d2Factory,
+                          d2Device, dcompDevice, m_pWriteFactory, wicFactory);
+  initialized = false;
+}
 
 HRESULT DeviceResources::EnsureInitialized() {
   if (initialized)
@@ -70,9 +95,22 @@ HRESULT DeviceResources::EnsureInitialized() {
       reinterpret_cast<void**>(dxFactory.ReleaseAndGetAddressOf()));
   if (FAILED(hr))
     return hr;
-  D2D1_FACTORY_OPTIONS const options = {D2D1_DEBUG_LEVEL_INFORMATION};
+  D2D1_FACTORY_OPTIONS options = {
+#ifdef _DEBUG
+      D2D1_DEBUG_LEVEL_INFORMATION
+#else
+      D2D1_DEBUG_LEVEL_NONE
+#endif
+  };
   hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, options,
                          d2Factory.ReleaseAndGetAddressOf());
+#ifdef _DEBUG
+  if (FAILED(hr)) {
+    options.debugLevel = D2D1_DEBUG_LEVEL_NONE;
+    hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, options,
+                           d2Factory.ReleaseAndGetAddressOf());
+  }
+#endif
   if (FAILED(hr))
     return hr;
   hr = d2Factory->CreateDevice(dxgiDevice.Get(),
@@ -151,10 +189,22 @@ void D2D::AttachWindow(HWND hwnd) {
 }
 
 D2D::~D2D() {
+  if (DeviceResources::IsProcessTerminating()) {
+    for (auto& kv : textFormatCache) {
+      DetachWithoutRelease(kv.second.format);
+    }
+    textFormatCache.clear();
+    DetachAllWithoutRelease(direct3dDevice, dxgiDevice, dxFactory, swapChain,
+                            d2Factory, d2Device, dc, surface, bitmap,
+                            dcompDevice, target, visual, pPreeditFormat,
+                            pLabelFormat, pTextFormat, pCommentFormat,
+                            m_pWriteFactory, m_pBrush, cachedIconBitmap);
+    return;
+  }
   SafeReleaseAll(direct3dDevice, dxgiDevice, dxFactory, swapChain, d2Factory,
                  d2Device, dc, surface, bitmap, dcompDevice, target, visual,
                  pPreeditFormat, pLabelFormat, pTextFormat, pCommentFormat,
-                 m_pWriteFactory, m_pBrush);
+                 m_pWriteFactory, m_pBrush, cachedIconBitmap);
   textFormatCache.clear();
 }
 
@@ -534,6 +584,30 @@ void D2D::InitDpiInfo() {
   } else {
     m_dpiY = m_dpiX = 96.0f;
   }
+  m_dpiScaleFontPoint = m_dpiY / 72.0f;
+  m_dpiScaleLayout = m_dpiY / 96.0;
+  if (m_dpiScaleFontPoint != oldDpiScaleFontPoint ||
+      m_dpiScaleLayout != oldDpiScaleLayout) {
+    std::lock_guard<std::mutex> lk(cacheMutex);
+    textFormatCache.clear();
+    textFormatCacheClock = 0;
+    pPreeditFormat.Reset();
+    pTextFormat.Reset();
+    pLabelFormat.Reset();
+    pCommentFormat.Reset();
+  }
+}
+
+void D2D::UpdateDpiForMonitor(HMONITOR mon) {
+  if (!mon || !IsWindows8Point1OrGreater())
+    return;
+  UINT x = 0, y = 0;
+  if (FAILED(GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &x, &y)) || y == 0)
+    return;
+  const auto oldDpiScaleFontPoint = m_dpiScaleFontPoint;
+  const auto oldDpiScaleLayout = m_dpiScaleLayout;
+  m_dpiX = static_cast<float>(x);
+  m_dpiY = static_cast<float>(y);
   m_dpiScaleFontPoint = m_dpiY / 72.0f;
   m_dpiScaleLayout = m_dpiY / 96.0;
   if (m_dpiScaleFontPoint != oldDpiScaleFontPoint ||

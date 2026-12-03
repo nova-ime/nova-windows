@@ -13,15 +13,29 @@ STDMETHODIMP WeaselTSF::OnSetFocus(ITfDocumentMgr* pDocMgrFocus,
                                    ITfDocumentMgr* pDocMgrPrevFocus) {
   _InitTextEditSink(pDocMgrFocus);
 
-  com_ptr<ITfDocumentMgr> pCandidateListDocumentMgr;
-  com_ptr<ITfContext> pTfContext = _GetUIContextDocument();
-  if ((nullptr != pTfContext) &&
-      SUCCEEDED(pTfContext->GetDocumentMgr(&pCandidateListDocumentMgr))) {
-    if (pCandidateListDocumentMgr != pDocMgrFocus) {
-      _HideUI();
-    } else {
-      _ShowUI();
+  com_ptr<ITfDocumentMgr> pCompDocMgr;
+  com_ptr<ITfContext> pTfContext =
+      _pEditSessionContext ? _pEditSessionContext : _GetUIContextDocument();
+  if (pTfContext != nullptr) {
+    pTfContext->GetDocumentMgr(&pCompDocMgr);
+  }
+
+  // 同线程内切换输入框 / 标签页 / 失焦到非编辑控件（rime/weasel#1473、#1635）：
+  // 旧逻辑只做 _HideUI()，把未上屏编码留在服务端成为「孤儿编码」，切到新框打字会拼接旧串，
+  // 切回原文档还会把空面板无条件 _ShowUI() 出来。此处在离开原编辑文档时彻底清理编码。
+  if (_status.composing || _IsComposing()) {
+    if (pDocMgrFocus == nullptr ||
+        (pCompDocMgr != nullptr && pCompDocMgr != pDocMgrFocus) ||
+        (pCompDocMgr == nullptr && pDocMgrFocus != pDocMgrPrevFocus)) {
+      _AbortComposition();
+      return S_OK;
     }
+  }
+
+  if (pCompDocMgr != nullptr && pCompDocMgr != pDocMgrFocus) {
+    _HideUI();
+  } else if (_status.composing) {
+    _ShowUI();
   }
 
   return S_OK;

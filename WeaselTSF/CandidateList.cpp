@@ -108,16 +108,25 @@ STDMETHODIMP CCandidateList::GetDocumentMgr(ITfDocumentMgr** ppdim) {
 }
 
 STDMETHODIMP CCandidateList::GetCount(UINT* pCandidateCount) {
+  if (!pCandidateCount)
+    return E_INVALIDARG;
+  _uiElementQueried = true;
   *pCandidateCount = static_cast<UINT>(_ui->ctx().cinfo.candies.size());
   return S_OK;
 }
 
 STDMETHODIMP CCandidateList::GetSelection(UINT* pSelectedCandidateIndex) {
+  if (!pSelectedCandidateIndex)
+    return E_INVALIDARG;
+  _uiElementQueried = true;
   *pSelectedCandidateIndex = _ui->ctx().cinfo.highlighted;
   return S_OK;
 }
 
 STDMETHODIMP CCandidateList::GetString(UINT uIndex, BSTR* pbstr) {
+  if (!pbstr)
+    return E_INVALIDARG;
+  _uiElementQueried = true;
   *pbstr = nullptr;
   auto& cinfo = _ui->ctx().cinfo;
   if (uIndex >= cinfo.candies.size())
@@ -134,6 +143,7 @@ STDMETHODIMP CCandidateList::GetPageIndex(UINT* pIndex,
                                           UINT* puPageCnt) {
   if (!puPageCnt)
     return E_INVALIDARG;
+  _uiElementQueried = true;
   *puPageCnt = 1;
   if (pIndex) {
     if (uSize < *puPageCnt) {
@@ -198,6 +208,10 @@ STDMETHODIMP CCandidateList::FinalizeExactCompositionString() {
   return E_NOTIMPL;
 }
 
+size_t CCandidateList::CandidateCount() const {
+  return _ui ? _ui->ctx().cinfo.candies.size() : 0;
+}
+
 void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
   if (_ui->style().inline_preedit) {
     _ui->style().client_caps |= weasel::INLINE_PREEDIT_CAPABLE;
@@ -215,10 +229,25 @@ void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
   if (_uiStarted)
     _UpdateUIElement();
 
-  if (status.composing && _pbShow)
-    Show(TRUE);
-  else if (_pbShow)
-    Show(FALSE);
+  // 自动探测「假 UI-less」宿主（rime/weasel#1964、#1876，nova-windows#13）：
+  // 英雄联盟、暗黑2重制版等客户端在 BeginUIElement 返回 _pbShow = FALSE 声称自绘候选，
+  // 却在 UpdateUIElement 后从不调用 GetCount / GetString 拉取任何候选，导致玩家盲打。
+  // 一旦发现宿主未查询候选列表，立即回退创建置顶不抢焦点的 WeaselPanel（支持无边框窗口化与
+  // Win10/11 全屏优化 FSO 合成叠加，且零 D3D Hook 注入，不触碰反作弊红线）。
+  if (_uiStarted && !_pbShow && !_fakeUILess && status.composing &&
+      !ctx.cinfo.candies.empty() && !_uiElementQueried) {
+    _fakeUILess = true;
+    nova_diag::LogIfChanged(
+        "tsf.FakeUILess",
+        "pbShow=0 but host never queried candidates; fallback to WeaselPanel");
+    _ui->style() = _style;
+    _MakeUIWindow();
+    _ui->Refresh();
+  }
+
+  if (_pbShow || _fakeUILess) {
+    Show(status.composing ? TRUE : FALSE);
+  }
 }
 
 void CCandidateList::UpdateStyle(const UIStyle& sty) {
@@ -313,6 +342,8 @@ void CCandidateList::StartUI() {
     _ui->novaCallback() = [this](int kind, int value) {
       _tsf->HandleNovaAction(kind, value);
     };
+  _uiElementQueried = false;
+  _fakeUILess = false;
   hr = pUIElementMgr->BeginUIElement(this, &_pbShow, &uiid);
   if (FAILED(hr)) {
     nova_diag::LogIfChanged("tsf.BeginUIElement",
@@ -370,6 +401,8 @@ void CCandidateList::EndUI() {
       emgr->EndUIElement(uiid);
   }
   _uiStarted = false;
+  _uiElementQueried = false;
+  _fakeUILess = false;
   _DisposeUIWindow();
 }
 
@@ -397,6 +430,18 @@ void CCandidateList::_DisposeUIWindowAll() {
 
 void CCandidateList::_MakeUIWindow() {
   HWND p = _GetActiveWnd();
+  if (!_ui->HasInputPosition()) {
+    HWND ref = p ? p : ::GetForegroundWindow();
+    RECT wr = {};
+    if (ref && ::GetWindowRect(ref, &wr)) {
+      RECT fallback = {};
+      fallback.left = wr.left + 24;
+      fallback.right = fallback.left + 1;
+      fallback.top = (wr.bottom > wr.top + 80) ? (wr.bottom - 80) : wr.top;
+      fallback.bottom = fallback.top + 20;
+      _ui->UpdateInputPosition(fallback);
+    }
+  }
   _ui->Create(p);
 }
 

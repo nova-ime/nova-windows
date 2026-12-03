@@ -37,6 +37,16 @@ void SafeReleaseAll(Ts&&... args) {
 }
 
 template <typename T>
+void DetachWithoutRelease(ComPtr<T>& t) {
+  (void)t.Detach();
+}
+
+template <typename... Ts>
+void DetachAllWithoutRelease(Ts&&... args) {
+  (DetachWithoutRelease(std::forward<Ts>(args)), ...);
+}
+
+template <typename T>
 T MAX(T a) {
   return a;
 }
@@ -59,6 +69,9 @@ T MIN(T a, Args... args) {
 class DeviceResources {
  public:
   static DeviceResources& Get();
+  static void MarkProcessTerminating();
+  static bool IsProcessTerminating();
+  ~DeviceResources();
 
   HRESULT EnsureInitialized();
   // release and reinitialize device resources (used on device lost)
@@ -102,6 +115,7 @@ struct D2D {
   void InitDirect2D();
   void InitDirectWriteResources();
   void InitDpiInfo();
+  void UpdateDpiForMonitor(HMONITOR mon);
   void InitFontFormats();
   PtTextFormat GetOrCreateTextFormat(const std::wstring& face,
                                      int point,

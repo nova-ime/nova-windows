@@ -24,6 +24,10 @@ enum ClientCapabilities {
   INLINE_PREEDIT_CAPABLE = 1,
 };
 
+// 标记宿主进程正在退出（DLL_PROCESS_DETACH 且 pvReserved != nullptr），
+// 避免在 Windows Loader Lock 下释放 D3D11/D2D/DComp/WIC COM 对象引发死锁或崩溃。
+void MarkProcessTerminating();
+
 class UIImpl;
 class UI {
  public:
@@ -45,6 +49,7 @@ class UI {
   void RepositionPreview();
   // 置输入焦点位置（光标跟随时移动候选窗）但不重绘
   void UpdateInputPosition(RECT const& rc);
+  bool HasInputPosition() const { return has_input_pos_; }
   // 更新界面显示内容
   void Update(Context const& ctx, Status const& status);
   Context& ctx() { return ctx_; }
@@ -69,5 +74,7 @@ class UI {
   bool in_server_;
   UICallbackFunc _uiCallback;
   NovaActionFunc _novaCallback;
+  RECT input_pos_{0, 0, 0, 0};
+  bool has_input_pos_ = false;
 };
 }  // namespace weasel

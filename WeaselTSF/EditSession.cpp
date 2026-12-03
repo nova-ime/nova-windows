@@ -50,15 +50,16 @@ STDMETHODIMP WeaselTSF::DoEditSession(TfEditCookie ec) {
     } else if (!_status.composing && _IsComposing()) {
       _EndComposition(_pEditSessionContext, true);
     }
-    // UI-less（全屏独占 DirectX 游戏由 ITfUIElementSink 自行绘制候选，不显示 Nova 浮窗）：
-    // 需要把预编辑写进 TSF composition，游戏聊天框才能显示正在输入的字母（nova-windows#13）。
-    if (_IsComposing() && (config.inline_preedit || _cand->IsUILess())) {
+    // UI-less 宿主（全屏游戏注册了 ITfUIElementSink 返回 _pbShow = FALSE）：
+    // 把预编辑同步进 TSF composition，保证无论真 UI-less 还是关闭了 FSO 的传统独占全屏，
+    // 游戏聊天框内都能直接看到正在输入的拼音字母（nova-windows#13）。
+    if (_IsComposing() && (config.inline_preedit || _cand->HasUILessSink())) {
       _ShowInlinePreedit(_pEditSessionContext, context);
     }
   }
 
-  if (_cand->IsUILess()) {
-    // UI-less 模式由宿主自行渲染候选，不依赖 GetTextExt 坐标，直接推送给 ITfUIElementSink。
+  if (_cand->IsConfirmedTrueUILess()) {
+    // 已确认宿主实际拉取并自绘候选（真 UI-less），无需等待窗口定位，直接推送给 ITfUIElementSink。
     _hasPendingUI = false;
     _pendingUIContext.reset();
     _UpdateUI(*context, _status);

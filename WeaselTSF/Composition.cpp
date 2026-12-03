@@ -26,17 +26,23 @@ STDMETHODIMP CStartCompositionEditSession::DoEditSession(TfEditCookie ec) {
   com_ptr<ITfInsertAtSelection> pInsertAtSelection;
   com_ptr<ITfRange> pRangeComposition;
   if (_pContext->QueryInterface(IID_ITfInsertAtSelection,
-                                (LPVOID*)&pInsertAtSelection) != S_OK)
+                                (LPVOID*)&pInsertAtSelection) != S_OK) {
+    _pTextService->_FlushPendingUI();
     return hr;
+  }
   if (pInsertAtSelection->InsertTextAtSelection(ec, TF_IAS_QUERYONLY, NULL, 0,
-                                                &pRangeComposition) != S_OK)
+                                                &pRangeComposition) != S_OK) {
+    _pTextService->_FlushPendingUI();
     return hr;
+  }
 
   com_ptr<ITfContextComposition> pContextComposition;
   com_ptr<ITfComposition> pComposition;
   if (_pContext->QueryInterface(IID_ITfContextComposition,
-                                (LPVOID*)&pContextComposition) != S_OK)
+                                (LPVOID*)&pContextComposition) != S_OK) {
+    _pTextService->_FlushPendingUI();
     return hr;
+  }
   if ((pContextComposition->StartComposition(
            ec, pRangeComposition, _pTextService, &pComposition) == S_OK) &&
       (pComposition != NULL)) {
@@ -49,6 +55,9 @@ STDMETHODIMP CStartCompositionEditSession::DoEditSession(TfEditCookie ec) {
     tfSelection.style.ase = TF_AE_NONE;
     tfSelection.style.fInterimChar = FALSE;
     _pContext->SetSelection(ec, 1, &tfSelection);
+
+    // 首键刚建起 TSF composition 时补写一次行内预编辑，让首字母立即出现在宿主输入框中。
+    _pTextService->_ShowPendingInlinePreedit(_pContext);
 
     // The old composition's range is still visible while its asynchronous
     // end session is pending. Position only after the new composition has
@@ -70,10 +79,16 @@ void WeaselTSF::_StartComposition(com_ptr<ITfContext> pContext,
       new CStartCompositionEditSession(this, pContext, fCUASWorkaroundEnabled));
   _inputRcSet = false;
   _cand->StartUI();
-  if (pStartCompositionEditSession != nullptr) {
-    HRESULT hr;
-    pContext->RequestEditSession(_tfClientId, pStartCompositionEditSession,
-                                 TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hr);
+  if (pStartCompositionEditSession != nullptr && pContext != nullptr) {
+    HRESULT hr = E_FAIL;
+    HRESULT hrSession = pContext->RequestEditSession(
+        _tfClientId, pStartCompositionEditSession,
+        TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hr);
+    if (FAILED(hrSession) || (hrSession != TF_S_ASYNC && FAILED(hr))) {
+      _FlushPendingUI();
+    }
+  } else {
+    _FlushPendingUI();
   }
 }
 
@@ -198,7 +213,7 @@ STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
   }
 
   bool gotRect = (_pContextView->GetTextExt(ec, pRange, &rc, &fClipped)) == S_OK &&
-                 (rc.left != 0 || rc.top != 0);
+                 !(rc.left == 0 && rc.top == 0 && rc.right == 0 && rc.bottom == 0);
   if (gotRect) {
     // get the foreground window pos and check if rc from GetTextExt is out of
     // window
@@ -238,7 +253,8 @@ STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
     if (::GetGUIThreadInfo(::GetCurrentThreadId(), &gti) && gti.hwndCaret) {
       fallback = gti.rcCaret;
       ::MapWindowPoints(gti.hwndCaret, HWND_DESKTOP, reinterpret_cast<LPPOINT>(&fallback), 2);
-      if (fallback.left != 0 || fallback.top != 0)
+      if (!(fallback.left == 0 && fallback.top == 0 && fallback.right == 0 &&
+            fallback.bottom == 0))
         haveFallback = true;
     }
     if (!haveFallback) {
@@ -263,6 +279,8 @@ STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
 
 /* Composition Window Handling */
 BOOL WeaselTSF::_UpdateCompositionWindow(com_ptr<ITfContext> pContext) {
+  if (!pContext)
+    return FALSE;
   com_ptr<ITfContextView> pContextView;
   if (pContext->GetActiveView(&pContextView) != S_OK)
     return FALSE;
@@ -273,10 +291,10 @@ BOOL WeaselTSF::_UpdateCompositionWindow(com_ptr<ITfContext> pContext) {
   if (pEditSession == NULL) {
     return FALSE;
   }
-  HRESULT hr;
-  pContext->RequestEditSession(_tfClientId, pEditSession,
-                               TF_ES_ASYNCDONTCARE | TF_ES_READ, &hr);
-  return SUCCEEDED(hr);
+  HRESULT hr = E_FAIL;
+  HRESULT hrSession = pContext->RequestEditSession(
+      _tfClientId, pEditSession, TF_ES_ASYNCDONTCARE | TF_ES_READ, &hr);
+  return SUCCEEDED(hrSession) && (hrSession == TF_S_ASYNC || SUCCEEDED(hr));
 }
 
 void WeaselTSF::_SetCompositionPosition(const RECT& rc) {
@@ -296,6 +314,13 @@ void WeaselTSF::_SetCompositionPosition(const RECT& rc) {
   m_client.UpdateInputPosition(rc);
   _cand->UpdateInputPosition(rc);
   _FlushPendingUI();
+}
+
+void WeaselTSF::_ShowPendingInlinePreedit(com_ptr<ITfContext> pContext) {
+  if (_pendingUIContext &&
+      (_inlinePreedit || (_cand && _cand->HasUILessSink()))) {
+    _ShowInlinePreedit(pContext, _pendingUIContext);
+  }
 }
 
 void WeaselTSF::_FlushPendingUI() {
@@ -477,6 +502,9 @@ STDMETHODIMP WeaselTSF::OnCompositionTerminated(TfEditCookie ecWrite,
 }
 
 void WeaselTSF::_AbortComposition(bool clear) {
+  _hasPendingUI = false;
+  _pendingUIContext.reset();
+  _status.composing = false;
   m_client.ClearComposition();
   if (_IsComposing()) {
     _EndComposition(_pEditSessionContext, clear);

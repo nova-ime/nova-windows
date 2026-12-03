@@ -147,6 +147,7 @@ class WeaselPanel {
   UINT_PTR m_autoHideTimer = 0;
   int m_lastWindowWidth = -1;
   int m_lastWindowHeight = -1;
+  bool m_in_refresh = false;
 
  public:
   void ShowWithTimeout(size_t millisec);

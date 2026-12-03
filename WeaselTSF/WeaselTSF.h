@@ -118,6 +118,7 @@ class WeaselTSF : public ITfTextInputProcessorEx,
                        BOOL endUI = TRUE);
   BOOL _ShowInlinePreedit(com_ptr<ITfContext> pContext,
                           const std::shared_ptr<weasel::Context> context);
+  void _ShowPendingInlinePreedit(com_ptr<ITfContext> pContext);
   void _UpdateComposition(com_ptr<ITfContext> pContext);
   BOOL _IsComposing();
   BOOL _IsCurrentComposition(ITfComposition* pComposition);
@@ -216,6 +217,10 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   DWORD _dwTextEditSinkCookie, _dwTextLayoutSinkCookie;
   BYTE _lpbKeyState[256];
   BOOL _fTestKeyDownPending, _fTestKeyUpPending;
+  WPARAM _testKeyDownWParam = 0;
+  ULONGLONG _testKeyDownTick = 0;
+  WPARAM _testKeyUpWParam = 0;
+  ULONGLONG _testKeyUpTick = 0;
 
   com_ptr<ITfContext> _pEditSessionContext;
   std::wstring _editSessionText;
