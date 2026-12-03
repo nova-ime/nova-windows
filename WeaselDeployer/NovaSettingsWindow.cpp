@@ -10,7 +10,6 @@
 #include <atlbase.h>
 #include <atlhost.h>
 #include <commctrl.h>
-#include <commdlg.h>
 #include <windowsx.h>
 #include "resource.h"
 #include <shellapi.h>
@@ -25,8 +24,6 @@ namespace {
 
 constexpr wchar_t kClass[] = L"NovaSettingsWindow";
 constexpr UINT_PTR kTimer = 1;
-constexpr UINT WM_NOVA_IMPORTED = WM_APP + 1;  // lParam：ImportOutcome*（由窗口释放）
-constexpr ULONG_PTR kCopyImport = 0x4E4F5641;   // WM_COPYDATA 的 dwData：要导入的插件路径
 
 enum : int {
   IDC_TAB = 100,
@@ -41,10 +38,6 @@ enum : int {
   IDC_INLINE = 170,
   IDC_CAPS_SHIFT = 171,
   IDC_OVERVIEW_MODE = 172,
-  IDC_PLUGIN_LIST = 180,
-  IDC_PLUGIN_IMPORT = 181,
-  IDC_DELETE = 182,
-  IDC_OPEN_PLUGINS = 183,
   IDC_OPEN_GITHUB = 184,
   IDC_LAYOUT = 2000,  // 2000 起，每个打法一个单选（个数跟着插件变）
 };
@@ -53,7 +46,6 @@ enum Page {
   kLayoutPage,
   kOptionsPage,
   kAppearancePage,
-  kPluginsPage,
   kHelpPage,
   kAdvancedPage,
   kAboutPage,
@@ -69,6 +61,7 @@ struct Window {
   std::vector<HWND> pages[kPageCount];
 
   std::vector<np::Plugin> plugins;  // 最近一次 scan 的结果
+  DWORD last_plugins_gen = 0;
 
   // 输入方式：打法单选（跟着插件变，不放进 pages）、辅助码下拉框和进度。
   HWND layout_title = NULL;
@@ -82,14 +75,6 @@ struct Window {
 
   HWND toggles[6] = {};
   HWND inline_candidate = NULL, caps_shift = NULL, overview_mode = NULL;
-
-  // 插件页
-  HWND list = NULL, details = NULL, problems = NULL;
-  HWND import = NULL, remove = NULL, plugin_status = NULL;
-  bool plugin_status_error = false;
-  bool populating = false;
-  std::thread import_worker;
-  bool importing = false;
 
   HWND help = NULL;
   HWND reload = NULL, reload_status = NULL;
@@ -110,6 +95,12 @@ void notify_server() {
   weasel::Client client;
   if (client.Connect())
     client.TrayCommand(ID_NOVA_OPTIONS_CHANGED);
+}
+
+void open_plugins_window() {
+  wchar_t exe[MAX_PATH] = {0};
+  if (GetModuleFileNameW(NULL, exe, MAX_PATH) > 0)
+    ShellExecuteW(NULL, L"open", exe, L"/plugins", NULL, SW_SHOWNORMAL);
 }
 
 HWND create(const wchar_t* cls,
@@ -292,15 +283,13 @@ std::wstring seconds(double s) {
   return buf;
 }
 
-void refresh_plugins_list();
-
-// 插件导入、删除、开关以后：两页的列表都重新排。
+// 刷新「输入方式」里的打法与辅助码列表。
 void refresh_all() {
+  g->last_plugins_gen = nova::plugins_gen();
   g->plugins = nova_store::scan();
   rebuild_layouts();
   rebuild_aux();
   place_layout_page();
-  refresh_plugins_list();
   show_page(g->page);
 }
 
@@ -388,230 +377,6 @@ void start_reload() {
   SetTimer(g->hwnd, kTimer, 100, NULL);
 }
 
-// MARK: - 插件页
-
-const np::Plugin* selected_plugin() {
-  const int i = ListView_GetNextItem(g->list, -1, LVNI_SELECTED);
-  if (i < 0)
-    return nullptr;
-  LVITEMW item = {LVIF_PARAM};
-  item.iItem = i;
-  ListView_GetItem(g->list, &item);
-  const size_t index = (size_t)item.lParam;
-  return index < g->plugins.size() ? &g->plugins[index] : nullptr;
-}
-
-bool plugin_in_use(const np::Plugin& p) {
-  return nova_store::in_use(p, g->plugins,
-                            g->builder.running() ? g->building : "");
-}
-
-void update_details() {
-  const np::Plugin* p = selected_plugin();
-  EnableWindow(g->remove, p && !p->builtin);
-  if (!p) {
-    SetWindowTextW(g->details, L"选一个插件看详情。内置的插件只能关，不能删。");
-    SetWindowTextW(g->problems, L"");
-    return;
-  }
-  std::wstring text = w(p->name) + L"　" + w(p->version) + L"　" +
-                      (p->builtin ? L"内置" : p->overrides ? L"已导入，替换内置" : L"已导入") +
-                      L"\n作者：" + w(p->author) + L"　许可：" + w(p->license);
-  if (!p->source.empty())
-    text += L"\n来源：" + w(p->source);
-  if (!p->homepage.empty())
-    text += L"\n主页：" + w(p->homepage);
-  if (p->usable() && plugin_in_use(*p))
-    text += L"\n正在使用，先在「输入方式」里换一个再关";
-  SetWindowTextW(g->details, text.c_str());
-  SetWindowTextW(g->problems, w(np::join(p->problems, "\n")).c_str());
-}
-
-void refresh_plugins_list() {
-  std::string keep;
-  if (const np::Plugin* p = selected_plugin())
-    keep = p->key();
-  g->populating = true;
-  ListView_DeleteAllItems(g->list);
-  int row = 0, select = -1;
-  for (size_t i = 0; i < g->plugins.size(); ++i) {
-    const auto& p = g->plugins[i];
-    const bool in_use = plugin_in_use(p);
-    const std::wstring name = w(p.name);
-    LVITEMW item = {LVIF_TEXT | LVIF_PARAM};
-    item.iItem = row;
-    item.pszText = (LPWSTR)name.c_str();
-    item.lParam = (LPARAM)i;
-    const int at = ListView_InsertItem(g->list, &item);
-    const std::wstring type = w(p.type_name());
-    const std::wstring origin = p.builtin ? L"内置" : p.overrides ? L"已导入，替换内置" : L"已导入";
-    const std::wstring state = !p.usable() ? L"不能用（见下面）" : in_use ? L"正在使用" : L"";
-    ListView_SetItemText(g->list, at, 1, (LPWSTR)type.c_str());
-    ListView_SetItemText(g->list, at, 2, (LPWSTR)origin.c_str());
-    ListView_SetItemText(g->list, at, 3, (LPWSTR)state.c_str());
-    ListView_SetCheckState(g->list, at,
-                           p.usable() && (in_use || nova_store::is_enabled(p)));
-    if (p.key() == keep)
-      select = at;
-    ++row;
-  }
-  if (select >= 0) {
-    ListView_SetItemState(g->list, select, LVIS_SELECTED | LVIS_FOCUSED,
-                          LVIS_SELECTED | LVIS_FOCUSED);
-    ListView_EnsureVisible(g->list, select, FALSE);
-  }
-  g->populating = false;
-  update_details();
-}
-
-void set_plugin_status(const std::wstring& text, bool error) {
-  g->plugin_status_error = error;
-  SetWindowTextW(g->plugin_status, text.c_str());
-}
-
-void start_import(const std::wstring& path) {
-  if (g->importing) {
-    set_plugin_status(L"正在校验上一个插件，等它做完再导入。", true);
-    return;
-  }
-  select_page(kPluginsPage);
-  g->importing = true;
-  EnableWindow(g->import, FALSE);
-  set_plugin_status(L"正在校验…", false);
-  if (g->import_worker.joinable())
-    g->import_worker.join();
-  HWND hwnd = g->hwnd;
-  g->import_worker = std::thread([hwnd, path] {
-    auto* outcome = new nova_store::ImportOutcome(
-        nova_store::import_plugin(std::filesystem::path(path)));
-    if (!PostMessageW(hwnd, WM_NOVA_IMPORTED, 0, (LPARAM)outcome))
-      delete outcome;
-  });
-}
-
-void finish_import(nova_store::ImportOutcome* outcome) {
-  std::unique_ptr<nova_store::ImportOutcome> r(outcome);
-  if (g->import_worker.joinable())
-    g->import_worker.join();
-  g->importing = false;
-  EnableWindow(g->import, TRUE);
-  set_plugin_status(r->message, !r->ok);
-  if (!r->ok)
-    return;
-  refresh_all();
-  notify_server();  // NovaPluginsGen 变了：lua 重读双拼表
-  // 正在用的辅助码换了新版：按新表重新生成词库。
-  if (r->plugin.type == "aux" && u8tow(r->plugin.id) == nova::aux() &&
-      u8tow(r->plugin.id) != nova::kNativeAux)
-    start_aux(r->plugin.id, true);
-}
-
-void choose_import() {
-  wchar_t file[MAX_PATH * 4] = {0};
-  OPENFILENAMEW ofn = {sizeof(ofn)};
-  ofn.hwndOwner = g->hwnd;
-  ofn.lpstrFilter =
-      L"Nova 插件（*.novaplugin、*.zip，或解开的文件夹里的 manifest.yaml）\0"
-      L"*.novaplugin;*.zip;manifest.yaml\0所有文件\0*.*\0";
-  ofn.lpstrFile = file;
-  ofn.nMaxFile = (DWORD)std::size(file);
-  ofn.lpstrTitle = L"导入插件";
-  ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER;
-  if (GetOpenFileNameW(&ofn))
-    start_import(file);
-}
-
-void delete_selected() {
-  const np::Plugin* sel = selected_plugin();
-  if (!sel || sel->builtin)
-    return;
-  const np::Plugin p = *sel;
-  // 在设置窗口上弹，模态，一次只有一个。
-  const std::wstring question = L"删除插件「" + w(p.name) + L"」？\n\n" +
-                                (p.overrides ? L"删除后回到内置的同名方案。"
-                                             : L"正在用它的话，会换回自然码。");
-  if (MessageBoxW(g->hwnd, question.c_str(), L"Nova 星语",
-                  MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) != IDOK)
-    return;
-  const std::string layout_before = wtou8(nova::layout());
-  const std::string aux_before = wtou8(nova::aux());
-  std::wstring message;
-  const bool ok = nova_store::delete_plugin(p, &message);
-  set_plugin_status(message, !ok);
-  if (!ok)
-    return;
-  refresh_all();
-  // 正在用的被删了：有同 id 的内置插件就回到内置的，没有就回到自然码。
-  if ((p.type == "shuangpin" || p.type == "table") && layout_before == p.id &&
-      !nova_store::find(g->plugins, p.id, p.type)) {
-    nova::set_layout(L"zrm");
-    refresh_all();
-  }
-  notify_server();
-  if (p.type == "aux" && aux_before == p.id)
-    start_aux(nova_store::find(g->plugins, p.id, "aux")
-                  ? p.id
-                  : wtou8(std::wstring(nova::kNativeAux)),
-              true);
-}
-
-// 列表里的开关：正在用的、不能用的不让动；其余的记进注册表，「输入方式」跟着刷新。
-bool on_list_changing(const NMLISTVIEW* nm) {
-  if (g->populating || !(nm->uChanged & LVIF_STATE) ||
-      !((nm->uNewState ^ nm->uOldState) & LVIS_STATEIMAGEMASK))
-    return false;
-  if ((nm->uOldState & LVIS_STATEIMAGEMASK) == 0)
-    return false;  // 刚插入的行第一次设勾
-  const size_t index = (size_t)nm->lParam;
-  if (index >= g->plugins.size())
-    return true;
-  const auto& p = g->plugins[index];
-  const bool on = ((nm->uNewState & LVIS_STATEIMAGEMASK) >> 12) == 2;
-  if (!p.usable())
-    return true;
-  if (!on && plugin_in_use(p)) {
-    set_plugin_status(L"「" + w(p.name) + L"」正在使用，先在「输入方式」里换一个再关。",
-                      true);
-    return true;
-  }
-  return false;
-}
-
-void on_list_changed(const NMLISTVIEW* nm) {
-  if (g->populating || !(nm->uChanged & LVIF_STATE))
-    return;
-  if ((nm->uNewState ^ nm->uOldState) & LVIS_SELECTED) {
-    update_details();
-    return;
-  }
-  if (!((nm->uNewState ^ nm->uOldState) & LVIS_STATEIMAGEMASK) ||
-      (nm->uOldState & LVIS_STATEIMAGEMASK) == 0)
-    return;
-  const size_t index = (size_t)nm->lParam;
-  if (index >= g->plugins.size())
-    return;
-  const auto p = g->plugins[index];
-  const bool on = ((nm->uNewState & LVIS_STATEIMAGEMASK) >> 12) == 2;
-  nova::set_plugin_enabled(u8tow(p.id), on);
-  if (p.type == "dict" || p.type == "theme" || p.type == "keymap" ||
-      p.type == "phrase" || p.type == "hook" || p.type == "algebra") {
-    nova::bump_plugins_gen();
-    notify_server();
-    set_plugin_status(
-        (on ? L"已打开「" : L"已关掉「") + w(p.name) + L"」，立即生效。", false);
-  } else {
-    set_plugin_status(
-        (on ? L"已打开「" : L"已关掉「") + w(p.name) + L"」" +
-            (on ? L"，可以在「输入方式」里选了。" : L"，不再出现在「输入方式」里。"),
-        false);
-  }
-  // 列表本身不用重排（勾已经变了），只刷新「输入方式」。
-  rebuild_layouts();
-  rebuild_aux();
-  place_layout_page();
-  show_page(g->page);
-}
-
 std::filesystem::path help_path() {
   return WeaselSharedDataPath() / L"help.html";
 }
@@ -657,9 +422,8 @@ void build() {
                            rc.bottom - g->px(16), g->hwnd,
                            (HMENU)(INT_PTR)IDC_TAB, GetModuleHandle(NULL), NULL);
   SendMessageW(g->tab, WM_SETFONT, (WPARAM)g->font, TRUE);
-  const wchar_t* titles[kPageCount] = {L"输入方式", L"选项",     L"外观",
-                                       L"插件",     L"使用说明", L"高级",
-                                       L"关于"};
+  const wchar_t* titles[kPageCount] = {L"输入方式", L"选项", L"外观",
+                                       L"使用说明", L"高级", L"关于"};
   for (int i = 0; i < kPageCount; ++i) {
     TCITEMW item = {TCIF_TEXT};
     item.pszText = (LPWSTR)titles[i];
@@ -694,7 +458,7 @@ void build() {
                   BS_PUSHBUTTON | WS_TABSTOP | WS_GROUP, x, top, 120, 28,
                   IDC_MANAGE);
   g->manage_hint =
-      label(kLayoutPage, L"更多方案在「插件」页打开", x, top, wd, 20);
+      label(kLayoutPage, L"更多方案在「插件」管理器打开", x, top, wd, 20);
 
   // 选项
   // 前五个是通用/双拼开关，第 6 个是全拼补全（只在全拼下生效），中间加一行小标题。
@@ -719,9 +483,9 @@ void build() {
                         wd - 8, 22, IDC_TOGGLE + (int)i);
     y += 23;
   }
-  // 方言模糊音与自定义键位已移至「插件」页。
+  // 方言模糊音与自定义键位已移至插件管理器。
   y += 10;
-  label(kOptionsPage, L"方言模糊音与自定义键位已移至「插件」页，开关即时生效", x, y,
+  label(kOptionsPage, L"方言模糊音与自定义键位已移至插件管理器，开关即时生效", x, y,
         wd, 20);
   y += 24;
   add(kOptionsPage, L"BUTTON", L"管理插件…", BS_PUSHBUTTON | WS_TABSTOP, x, y,
@@ -757,41 +521,6 @@ void build() {
   fonts.dpi = g->dpi;
   nova_theme_ui::BuildPage(g->hwnd, fonts, x, top, wd,
                            &g->pages[kAppearancePage]);
-
-  // 插件：全部插件（内置和导入的），每个一个开关；导入、删除（只能删导入的）。
-  label(kPluginsPage,
-        L"插件只含码表数据（双拼方案、形码方案、辅助码、词库），不带程序。打勾的插件出现在"
-        L"「输入方式」里，词库插件即时生效；导入的插件放在设置文件夹的 plugins 里。",
-        x, top, wd, 40);
-  g->list = add(kPluginsPage, WC_LISTVIEWW, L"",
-                LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP |
-                    WS_BORDER,
-                x, top + 46, wd, 290, IDC_PLUGIN_LIST);
-  ListView_SetExtendedListViewStyle(
-      g->list, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
-  const struct {
-    const wchar_t* title;
-    int width;
-  } columns[] = {{L"名称", 150}, {L"类型", 70}, {L"来源", 110}, {L"状态", 110}};
-  for (int i = 0; i < (int)std::size(columns); ++i) {
-    LVCOLUMNW col = {LVCF_TEXT | LVCF_WIDTH};
-    col.pszText = (LPWSTR)columns[i].title;
-    col.cx = g->px(columns[i].width);
-    ListView_InsertColumn(g->list, i, &col);
-  }
-  g->details = label(kPluginsPage, L"", x, top + 342, wd, 70);
-  g->problems = label(kPluginsPage, L"", x, top + 414, wd, 54);
-  g->import = add(kPluginsPage, L"BUTTON", L"导入插件…",
-                  BS_PUSHBUTTON | WS_TABSTOP, x, top + 474, 110, 28,
-                  IDC_PLUGIN_IMPORT);
-  g->remove = add(kPluginsPage, L"BUTTON", L"删除", BS_PUSHBUTTON | WS_TABSTOP,
-                  x + 118, top + 474, 80, 28, IDC_DELETE);
-  add(kPluginsPage, L"BUTTON", L"打开插件文件夹", BS_PUSHBUTTON | WS_TABSTOP,
-      x + wd - 130, top + 474, 130, 28, IDC_OPEN_PLUGINS);
-  g->plugin_status =
-      add(kPluginsPage, L"EDIT", L"",
-          ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL, x,
-          top + 510, wd, 110);
 
   // 使用说明：用系统自带的网页控件显示安装目录里的 help.html。
   const std::wstring url = L"file:///" + help_path().wstring();
@@ -847,14 +576,17 @@ void build() {
 
 LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   switch (msg) {
+    case WM_ACTIVATE: {
+      if (LOWORD(wp) != WA_INACTIVE && g && !g->builder.running() &&
+          nova::plugins_gen() != g->last_plugins_gen) {
+        refresh_all();
+      }
+      break;
+    }
     case WM_NOTIFY: {
       const NMHDR* n = (const NMHDR*)lp;
       if (n->idFrom == IDC_TAB && n->code == TCN_SELCHANGE)
         show_page(TabCtrl_GetCurSel(g->tab));
-      if (n->idFrom == IDC_PLUGIN_LIST && n->code == LVN_ITEMCHANGING)
-        return on_list_changing((const NMLISTVIEW*)lp) ? TRUE : FALSE;
-      if (n->idFrom == IDC_PLUGIN_LIST && n->code == LVN_ITEMCHANGED)
-        on_list_changed((const NMLISTVIEW*)lp);
       break;
     }
     case WM_COMMAND: {
@@ -884,7 +616,6 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       if (id >= IDC_LAYOUT && id < IDC_LAYOUT + (int)g->layout_ids.size()) {
         nova::set_layout(u8tow(g->layout_ids[id - IDC_LAYOUT]).c_str());
         notify_server();
-        refresh_plugins_list();  // 「正在使用」跟着变
       } else if (id >= IDC_TOGGLE &&
                  id < IDC_TOGGLE + (int)std::size(g->toggles)) {
         const auto& t = nova::kToggles[id - IDC_TOGGLE];
@@ -898,16 +629,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         nova::set_caps_shift_to_chinese(Button_GetCheck((HWND)lp) ==
                                         BST_CHECKED);
       } else if (id == IDC_MANAGE || id == IDC_OPTIONS_MANAGE) {
-        select_page(kPluginsPage);
-      } else if (id == IDC_PLUGIN_IMPORT) {
-        choose_import();
-      } else if (id == IDC_DELETE) {
-        delete_selected();
-      } else if (id == IDC_OPEN_PLUGINS) {
-        std::error_code ec;
-        std::filesystem::create_directories(nova_store::user_dir(), ec);
-        ShellExecuteW(NULL, L"open", nova_store::user_dir().c_str(), NULL, NULL,
-                      SW_SHOWNORMAL);
+        open_plugins_window();
       } else if (id == IDC_OPEN_DIR) {
         ShellExecuteW(NULL, L"open", WeaselUserDataPath().c_str(), NULL, NULL,
                       SW_SHOWNORMAL);
@@ -931,42 +653,20 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       }
       return 0;
     }
-    case WM_COPYDATA: {
-      // 又双击了一个 .novaplugin（另一个 WeaselDeployer /importplugin 转过来的）。
-      const COPYDATASTRUCT* cds = (const COPYDATASTRUCT*)lp;
-      if (cds && cds->dwData == kCopyImport && cds->cbData >= sizeof(wchar_t)) {
-        const std::wstring path((const wchar_t*)cds->lpData,
-                                cds->cbData / sizeof(wchar_t) - 1);
-        start_import(path);
-        return TRUE;
-      }
-      break;
-    }
-    case WM_NOVA_IMPORTED:
-      finish_import((nova_store::ImportOutcome*)lp);
-      return 0;
     case WM_TIMER:
       if (wp == kTimer)
         tick();
       return 0;
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLORBTN: {
-      // 标签放在 Tab 控件上面，用 Tab 页的白底。问题、出错的状态行用红字。
+      // 标签放在 Tab 控件上面，用 Tab 页的白底。
       HDC dc = (HDC)wp;
       SetBkMode(dc, TRANSPARENT);
-      if ((HWND)lp == g->problems ||
-          ((HWND)lp == g->plugin_status && g->plugin_status_error))
-        SetTextColor(dc, RGB(0xC0, 0x20, 0x20));
       return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
     }
     case WM_CLOSE:
       if (g->builder.running()) {
         MessageBoxW(hwnd, L"词库还在编译，编好以后再关闭窗口。", L"Nova 星语",
-                    MB_OK | MB_ICONINFORMATION);
-        return 0;
-      }
-      if (g->importing) {
-        MessageBoxW(hwnd, L"插件还在校验，做完以后再关闭窗口。", L"Nova 星语",
                     MB_OK | MB_ICONINFORMATION);
         return 0;
       }
@@ -991,30 +691,10 @@ bool ActivateNovaSettings() {
   return true;
 }
 
-bool ForwardImportToNovaSettings(const std::wstring& path) {
-  HWND wnd = FindWindowW(kClass, NULL);
-  if (!wnd)
-    return false;
-  // 让设置窗口能抢到前台（双击文件的是资源管理器，这个进程有前台权限，可以转给它）。
-  DWORD pid = 0;
-  GetWindowThreadProcessId(wnd, &pid);
-  AllowSetForegroundWindow(pid);
-  COPYDATASTRUCT cds = {kCopyImport, (DWORD)((path.size() + 1) * sizeof(wchar_t)),
-                        (PVOID)path.c_str()};
-  DWORD_PTR result = 0;
-  if (!SendMessageTimeoutW(wnd, WM_COPYDATA, 0, (LPARAM)&cds, SMTO_ABORTIFHUNG,
-                           5000, &result) ||
-      !result)
-    return false;
-  ActivateNovaSettings();
-  return true;
-}
-
-int ShowNovaSettings(const std::wstring& import_path) {
+int ShowNovaSettings() {
   AtlAxWinInit();
-  INITCOMMONCONTROLSEX icc = {sizeof(icc),
-                              ICC_TAB_CLASSES | ICC_PROGRESS_CLASS |
-                                  ICC_STANDARD_CLASSES | ICC_LISTVIEW_CLASSES};
+  INITCOMMONCONTROLSEX icc = {
+      sizeof(icc), ICC_TAB_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES};
   InitCommonControlsEx(&icc);
 
   HINSTANCE inst = GetModuleHandle(NULL);
@@ -1055,8 +735,6 @@ int ShowNovaSettings(const std::wstring& import_path) {
   build();
   ShowWindow(g->hwnd, SW_SHOW);
   SetForegroundWindow(g->hwnd);
-  if (!import_path.empty())
-    start_import(import_path);
 
   MSG msg;
   while (GetMessageW(&msg, NULL, 0, 0) > 0) {
@@ -1069,8 +747,6 @@ int ShowNovaSettings(const std::wstring& import_path) {
   }
   if (g->worker.joinable())
     g->worker.join();
-  if (g->import_worker.joinable())
-    g->import_worker.join();
   DeleteObject(g->font);
   DeleteObject(g->bold);
   g = nullptr;

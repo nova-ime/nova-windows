@@ -675,6 +675,10 @@ void RimeWithWeaselHandler::_ApplyNovaOptions(RimeSessionId session_id) {
                          m_nova_keymap_dirs.c_str());
   rime_api->set_property(session_id, "nova_algebra_dirs",
                          m_nova_algebra_dirs.c_str());
+  rime_api->set_property(session_id, "nova_lm_model", m_nova_lm_model.c_str());
+  rime_api->set_property(session_id, "nova_lm_tau", m_nova_lm_tau.c_str());
+  rime_api->set_property(session_id, "nova_lm_repick_tau",
+                         m_nova_lm_repick_tau.c_str());
   rime_api->set_property(session_id, "nova_overview_mode",
                          wtou8(nova::overview_mode()).c_str());
   rime_api->set_property(session_id, "nova_plugins_gen",
@@ -722,17 +726,20 @@ void RimeWithWeaselHandler::_NovaResolveLayout() {
   m_nova_phrases_dirs.clear();
   m_nova_keymap_dirs.clear();
   m_nova_algebra_dirs.clear();
+  m_nova_lm_model.clear();
+  m_nova_lm_tau.clear();
+  m_nova_lm_repick_tau.clear();
   m_nova_layout = wtou8(stored);
 
   const auto builtin = WeaselSharedDataPath() / L"plugins";
   const auto user = WeaselUserDataPath() / L"plugins";
-  // 词库插件（type: dict）和脚本钩子插件（type: hook）：收集所有启用的目录，每行一个传给 lua。
+  // 词库插件（type: dict）和脚本钩子插件（type: hook）等：收集启用的目录传给 lua；语言模型取首个启用的模型。
   std::map<std::string, bool> enabled_map;
   for (const auto& kv : nova::plugin_choices())
     enabled_map[wtou8(kv.first)] = kv.second;
   for (const auto& p : nova_plugins::scan(builtin, user)) {
     if (!p.usable() ||
-        !nova_plugins::is_enabled(enabled_map, p.id, p.builtin))
+        !nova_plugins::is_enabled(enabled_map, p.id, p.builtin, p.type))
       continue;
     if (p.type == "dict") {
       if (!m_nova_dicts.empty())
@@ -754,6 +761,19 @@ void RimeWithWeaselHandler::_NovaResolveLayout() {
       if (!m_nova_algebra_dirs.empty())
         m_nova_algebra_dirs += '\n';
       m_nova_algebra_dirs += NovaLuaPath(p.dir);
+    } else if (p.type == "model" && m_nova_lm_model.empty()) {
+      std::string dir_path = NovaLuaPath(p.dir);
+      while (dir_path.size() > 1 &&
+             (dir_path.back() == '\\' || dir_path.back() == '/') &&
+             (dir_path[dir_path.size() - 2] == '\\' ||
+              dir_path[dir_path.size() - 2] == '/')) {
+        dir_path.pop_back();
+      }
+      if (!dir_path.empty()) {
+        m_nova_lm_model = dir_path + "model.gguf";
+        m_nova_lm_tau = p.model_tau;
+        m_nova_lm_repick_tau = p.model_repick_tau;
+      }
     }
   }
 

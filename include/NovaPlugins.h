@@ -34,7 +34,7 @@ namespace nova_plugins {
 namespace fs = std::filesystem;
 
 // min_nova 和它比。和 novaplugin.py 的 NOVA_VERSION 一样，发版时一起改。
-inline constexpr const char* kNovaVersion = "1.0.5.5";
+inline constexpr const char* kNovaVersion = "1.0.6";
 
 // MARK: - 字符串小工具
 
@@ -540,6 +540,12 @@ inline const std::set<std::string>& forbidden_extensions() {
   return v;
 }
 
+// 只有模型插件可以带这些扩展名。
+inline const std::set<std::string>& model_only_extensions() {
+  static const std::set<std::string> v = {"gguf", "json"};
+  return v;
+}
+
 // 打包工具顺手带进来的，忽略。
 inline bool ignored_name(const std::string& name) {
   return name == ".DS_Store" || name == "__MACOSX";
@@ -611,6 +617,7 @@ struct Check {
   std::vector<std::string> warnings;
 
   static constexpr double kAuxCoverage = 0.99;
+  static constexpr size_t kReadmeMaxBytes = 256 * 1024;
 
   // files：插件里除 manifest.yaml 以外的文件。syllables：nova_quanpin.txt 的「音节 → 自然码编码」。
   Check(const Files& files,
@@ -635,8 +642,6 @@ struct Check {
     if (type != "shuangpin" && type != "aux" && type != "table" && type != "dict" && type != "theme" &&
         type != "keymap" && type != "phrase" && type != "hook" && type != "algebra" && type != "model")
       errors.push_back(u8"type 只能是 shuangpin | aux | table | dict | theme | keymap | phrase | hook | algebra | model");
-    else if (type == "model")
-      errors.push_back(u8"模型插件要等 Nova 1.0.6");
     if (const auto* min_nova = m.get("min_nova")) {
       const auto have = version_tuple(nova_version), need = version_tuple(*min_nova);
       if (std::lexicographical_compare(have.begin(), have.end(), need.begin(), need.end()))
@@ -655,6 +660,7 @@ struct Check {
                      : type == "phrase"    ? "phrases.tsv"
                      : type == "hook"      ? "hook.lua"
                      : type == "algebra"   ? "rules.tsv"
+                     : type == "model"     ? "model.gguf"
                                            : nullptr;
     if (need) {
       auto it = files.find(need);
@@ -678,6 +684,8 @@ struct Check {
         check_hook(it->second);
       else if (type == "algebra")
         check_algebra(it->second);
+      else if (type == "model")
+        check_model(it->second);
     }
   }
 
@@ -692,14 +700,23 @@ struct Check {
     const std::string type = manifest.str("type");
     for (const auto& kv : files) {
       const std::string& name = kv.first;
+      const std::string ext = lower(path_extension(name));
       auto hash = listed.find(name);
-      if (forbidden_extensions().count(lower(path_extension(name))) && !(type == "hook" && name == "hook.lua"))
+      if (forbidden_extensions().count(ext) && !(type == "hook" && name == "hook.lua"))
         errors.push_back(name + u8"：插件只能带数据，不能带脚本或可执行文件");
+      else if (model_only_extensions().count(ext) && type != "model")
+        errors.push_back(name + u8"：只有模型插件可以带 ." + ext + u8" 文件");
       else if (hash != listed.end()) {
         if (lower(hash->second) != sha256(kv.second))
           errors.push_back(name + u8" 的 SHA-256 和 manifest 不符");
       } else {
         errors.push_back(name + u8" 不在 manifest 的 files 里");
+      }
+      if (name == "README.md") {
+        if (kv.second.size() > kReadmeMaxBytes)
+          errors.push_back(u8"README.md 太大（不能超过 256 KB）");
+        else if (!valid_utf8(kv.second))
+          errors.push_back(u8"README.md 不是 UTF-8");
       }
     }
     for (const auto& kv : listed)
@@ -1255,6 +1272,66 @@ struct Check {
         errors.push_back(std::string(u8"hook.lua 禁止使用沙盒外全局符号：") + r.label);
     }
   }
+
+  static bool is_unit_open_float(const std::string& s) {
+    const size_t dot = s.find('.');
+    if (dot == std::string::npos || dot == 0 || dot + 1 == s.size())
+      return false;
+    for (size_t i = 0; i < dot; ++i)
+      if (s[i] != '0')
+        return false;
+    bool has_non_zero = false;
+    for (size_t i = dot + 1; i < s.size(); ++i) {
+      if (s[i] < '0' || s[i] > '9')
+        return false;
+      if (s[i] != '0')
+        has_non_zero = true;
+    }
+    return has_non_zero;
+  }
+
+  void check_model(const std::string& data) {
+    if (data.empty()) {
+      errors.push_back(u8"model.gguf 为空");
+    } else if (data.size() < 4 || data.compare(0, 4, "GGUF") != 0) {
+      errors.push_back(u8"model.gguf 不是有效的 GGUF 文件（文件头不是 GGUF）");
+    }
+    if (manifest.has("arch")) {
+      const std::string arch = manifest.str("arch");
+      if (arch != "gpt2" && arch != "llama")
+        errors.push_back(u8"arch 只能是 gpt2 或 llama，现在是 " + arch);
+    }
+    if (manifest.has("tokenizer")) {
+      const std::string tok = manifest.str("tokenizer");
+      auto files_it = manifest.maps.find("files");
+      if (tok.empty() || !valid_file_name(tok))
+        errors.push_back(u8"tokenizer 应为插件内的文件名，现在是 " + tok);
+      else if (files_it == manifest.maps.end() || !files_it->second.count(tok))
+        errors.push_back(u8"tokenizer 指定的 " + tok + u8" 不在 manifest 的 files 里");
+    }
+    if (manifest.has("context")) {
+      const std::string ctx = manifest.str("context");
+      bool all_digits = !ctx.empty();
+      bool has_non_zero = false;
+      for (char c : ctx) {
+        if (c < '0' || c > '9') {
+          all_digits = false;
+          break;
+        }
+        if (c != '0')
+          has_non_zero = true;
+      }
+      if (!all_digits || !has_non_zero)
+        errors.push_back(u8"context 应为正整数，现在是 " + ctx);
+    }
+    for (const char* key : {"tau", "repick_tau"}) {
+      if (manifest.has(key)) {
+        const std::string val = manifest.str(key);
+        if (!is_unit_open_float(val))
+          errors.push_back(std::string(key) + u8" 应为 0 到 1 之间的小数，现在是 " + val);
+      }
+    }
+  }
 };
 
 // MARK: - 插件
@@ -1268,8 +1345,14 @@ struct Plugin {
   std::string license;
   std::string homepage;
   std::string source;
-  std::string description;  // 设置里名字后面的一句说明（可选）
-  std::string label;        // 辅助码插件生成词库时写在文件头里的名字（可选，没有时用 name）
+  std::string description;       // 设置里名字后面的一句说明（可选）
+  std::string label;             // 辅助码插件生成词库时写在文件头里的名字（可选，没有时用 name）
+  std::string readme;            // 可选的插件说明文档（README.md）
+  std::string model_arch;        // 模型架构（gpt2 | llama，type == "model" 时有效）
+  std::string model_tau;         // 模型阈值 tau（可选）
+  std::string model_repick_tau;  // 重选阈值 repick_tau（可选）
+  int64_t model_size_bytes = 0;  // model.gguf 字节数
+  std::string model_eval;        // 自报评测成绩摘要（可选）
   fs::path dir;
   bool builtin = false;
   bool overrides = false;  // 用户插件，id 和某个内置插件相同（盖住了它）
@@ -1297,6 +1380,8 @@ struct Plugin {
       return u8"Lua 钩子";
     if (type == "algebra")
       return u8"规则";
+    if (type == "model")
+      return u8"语言模型";
     return type;
   }
 };
@@ -1350,7 +1435,7 @@ inline Folder read_folder(const fs::path& dir) {
 }
 
 inline Plugin make_plugin(const std::string& folder, const fs::path& dir, bool builtin, const Check& check,
-                          const std::vector<std::string>& read_errors) {
+                          const std::vector<std::string>& read_errors, const Files* files = nullptr) {
   const Manifest& m = check.manifest;
   Plugin p;
   p.id = folder;
@@ -1363,6 +1448,35 @@ inline Plugin make_plugin(const std::string& folder, const fs::path& dir, bool b
   p.source = m.str("source");
   p.description = m.str("description");
   p.label = m.get("label") ? m.str("label") : m.str("name", folder);
+  if (files) {
+    auto it = files->find("README.md");
+    if (it != files->end() && it->second.size() <= Check::kReadmeMaxBytes && valid_utf8(it->second)) {
+      p.readme = starts_with(it->second, "\xEF\xBB\xBF") ? it->second.substr(3) : it->second;
+    }
+  }
+  if (p.type == "model") {
+    p.model_arch = m.str("arch", "gpt2");
+    p.model_tau = m.str("tau");
+    p.model_repick_tau = m.str("repick_tau");
+    if (files) {
+      auto it = files->find("model.gguf");
+      if (it != files->end())
+        p.model_size_bytes = static_cast<int64_t>(it->second.size());
+    }
+    auto eval_it = m.maps.find("eval");
+    if (eval_it != m.maps.end()) {
+      std::vector<std::string> parts;
+      auto add_kv = [&](const char* key, const std::string& prefix) {
+        auto kv = eval_it->second.find(key);
+        if (kv != eval_it->second.end() && !kv->second.empty())
+          parts.push_back(prefix + kv->second);
+      };
+      add_kv("dataset", "");
+      add_kv("exact", "exact ");
+      add_kv("strict", "strict ");
+      p.model_eval = join(parts, u8" · ");
+    }
+  }
   p.dir = dir;
   p.builtin = builtin;
   p.problems = read_errors;
@@ -1377,7 +1491,7 @@ inline std::optional<Plugin> load_plugin(const fs::path& dir, bool builtin) {
   if (!f.manifest)
     return std::nullopt;
   const Check check(f.files, *f.manifest, &folder, nullptr, nullptr);
-  return make_plugin(folder, dir, builtin, check, f.errors);
+  return make_plugin(folder, dir, builtin, check, f.errors, &f.files);
 }
 
 // 列出 builtin、user 两个目录下的插件，用户的盖住同 id 的内置。只核对文件和 SHA-256，不查覆盖率。
@@ -1562,11 +1676,14 @@ inline bool default_on(const std::string& id) {
   return v.count(id) > 0;
 }
 
-// 只记用户动过的（choices），没动过的：内置插件按 default_on，导入的插件默认开。
-inline bool is_enabled(const std::map<std::string, bool>& choices, const std::string& id, bool builtin) {
+// 只记用户动过的（choices），没动过的：模型插件（type == "model"）默认关，其余内置插件按 default_on，导入的插件默认开。
+inline bool is_enabled(const std::map<std::string, bool>& choices, const std::string& id, bool builtin,
+                       const std::string& type = "") {
   auto it = choices.find(id);
   if (it != choices.end())
     return it->second;
+  if (type == "model")
+    return false;
   return builtin ? default_on(id) : true;
 }
 

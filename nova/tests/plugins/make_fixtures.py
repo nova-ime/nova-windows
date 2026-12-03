@@ -108,4 +108,24 @@ make("aux-bad", aux("aux-bad"),
      {"aux.tsv": "你\tab\n你好\tab\n好\tabc\n们\tA1,ab\n我\tab,\n你\tcd\nnotab\n字\tab\tcd\n"})
 make("aux-not-utf8", aux("aux-not-utf8"), {"aux.tsv": b"\xe4\xbd\n"})
 make("aux-missing", aux("aux-missing"), {"keys.tsv": FLYPY})
+
+# README.md
+make("readme-ok", sp("readme-ok"), {"keys.tsv": FLYPY, "README.md": "# 说明\n\n支持 UTF-8。\n"})
+make("readme-not-utf8", sp("readme-not-utf8"), {"keys.tsv": FLYPY, "README.md": b"\xff\xfeinvalid"})
+make("readme-too-big", sp("readme-too-big"), {"keys.tsv": FLYPY, "README.md": "a" * (256 * 1024 + 1)})
+
+# 模型插件
+def mdl(id_, extra=""):
+    return f"id: {id_}\ntype: model\nname: 测试 {id_}\nversion: 1.0.0\nauthor: 测试\nlicense: MIT\n{extra}"
+
+make("model-ok", mdl("model-ok", "arch: llama\ntokenizer: tokenizer.json\ncontext: 512\ntau: 0.35\nrepick_tau: 0.8\neval:\n  dataset: nova-eval v1\n  exact: 0.8298\n  strict: 0.7955\n"),
+     {"model.gguf": b"GGUF\x03\x00\x00\x00", "tokenizer.json": "{}", "README.md": "# Model\n"})
+make("model-minimal", mdl("model-minimal"), {"model.gguf": b"GGUF\x03\x00\x00\x00"})
+make("model-empty", mdl("model-empty"), {"model.gguf": b""})
+make("model-missing", mdl("model-missing"), {"README.md": "# Missing\n"})
+make("model-bad-fields", mdl("model-bad-fields", "arch: bert\ntokenizer: missing.json\ncontext: 0\ntau: 1.0\nrepick_tau: 0.0\n"),
+     {"model.gguf": b"GGUF\x03\x00\x00\x00"})
+make("model-bad-tok", mdl("model-bad-tok", "tokenizer: ../evil.json\ncontext: -5\ntau: 1.5\nrepick_tau: abc\n"),
+     {"model.gguf": b"GGUF\x03\x00\x00\x00"})
+make("non-model-gguf", sp("non-model-gguf"), {"keys.tsv": FLYPY, "extra.gguf": b"GGUF", "tok.json": "{}"})
 print(f"{len(list(OUT.iterdir()))} 个插件文件夹：{OUT}")

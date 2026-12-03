@@ -8,6 +8,7 @@
 #include "Configurator.h"
 #include "NovaAux.h"
 #include "NovaLogExport.h"
+#include "NovaPluginsWindow.h"
 #include "NovaSettingsWindow.h"
 #include <NovaOptions.h>
 #include <ShellScalingApi.h>
@@ -115,6 +116,21 @@ int wmain(int argc, wchar_t* argv[]) {
   // Nova：1.0.5.4 以前的辅助码设置换成插件 id，正在用的方案记成开（只读写注册表，各做一次）。
   nova::migrate_plugins();
 
+  // Nova：独立插件管理器窗口（/plugins 或双击 .novaplugin 触发的 /importplugin <路径>）。
+  // 不和设置窗口的部署互斥锁冲突，方便从设置窗口直接点「管理插件…」打开；自身靠单实例互斥锁保持唯一。
+  if (argc == 2 && IsOption(argv[1], L"/plugins")) {
+    int ret = nova_plugins_window::Show(L"");
+    _Module.Term();
+    ::CoUninitialize();
+    return ret;
+  }
+  if (argc == 3 && IsOption(argv[1], L"/importplugin")) {
+    int ret = nova_plugins_window::Show(argv[2]);
+    _Module.Term();
+    ::CoUninitialize();
+    return ret;
+  }
+
   int ret = 0;
   HANDLE hMutex = CreateMutex(NULL, TRUE, L"NovaDeployerExclusiveMutex");
   if (!hMutex) {
@@ -123,11 +139,6 @@ int wmain(int argc, wchar_t* argv[]) {
     // Nova：设置窗口已经开着时，再点「设置…」就把它提到前面。
     if (argc == 2 && IsOption(argv[1], L"/nova"))
       ActivateNovaSettings();
-    // 双击 .novaplugin 时设置窗口开着：交给它导入。正在部署、换辅助码（没有设置窗口）时请用户稍后再试。
-    if (argc == 3 && IsOption(argv[1], L"/importplugin") &&
-        !ForwardImportToNovaSettings(argv[2]))
-      MessageBoxW(NULL, L"Nova 正在部署，等一会儿再双击插件文件导入。",
-                  L"Nova 星语", MB_OK | MB_ICONINFORMATION);
     ret = 1;
   } else {
     ret = Run(argc, argv);
@@ -163,11 +174,6 @@ static int Run(int argc, wchar_t* argv[]) {
   // Nova：星语的设置窗口。
   if (IsOption(args.front(), L"/nova") && args.size() == 1) {
     return ShowNovaSettings();
-  }
-
-  // Nova：双击 .novaplugin（安装器登记的文件关联）：打开设置的「插件」页并导入。
-  if (IsOption(args.front(), L"/importplugin") && args.size() == 2) {
-    return ShowNovaSettings(args[1]);
   }
 
   // Nova：用的不是自然码辅助码、而升级后词条表变了，部署前先按新词条重新生成词库。

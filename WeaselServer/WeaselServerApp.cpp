@@ -67,6 +67,10 @@ void WeaselServerApp::SetupMenuHandlers() {
   m_server.AddMenuHandler(
       ID_WEASELTRAY_SETTINGS,
       std::bind(execute, dir / L"WeaselDeployer.exe", std::wstring(L"/nova")));
+  // Nova：「插件…」打开独立的插件管理器窗口（WeaselDeployer/NovaPluginsWindow.cpp）。
+  m_server.AddMenuHandler(
+      ID_WEASELTRAY_PLUGINS,
+      std::bind(execute, dir / L"WeaselDeployer.exe", std::wstring(L"/plugins")));
   m_server.AddMenuHandler(
       ID_WEASELTRAY_DICT_MANAGEMENT,
       std::bind(execute, dir / L"WeaselDeployer.exe", std::wstring(L"/dict")));
