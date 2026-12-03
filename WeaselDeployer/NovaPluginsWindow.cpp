@@ -31,7 +31,7 @@ constexpr ULONG_PTR kCopyImport = 0x4E4F5641;       // WM_COPYDATA dwData：要�
 enum : int {
   IDC_SEARCH = 3100,
   IDC_LIST = 3101,
-  IDC_IMPORT = 3102,
+  IDC_PLUGIN_IMPORT = 3102,
   IDC_OPEN_FOLDER = 3103,
   IDC_OPEN_HOMEPAGE = 3104,
   IDC_OPEN_PLUGIN_DIR = 3105,
@@ -670,7 +670,7 @@ void build() {
   }
 
   g->import_btn = create_ctrl(L"BUTTON", L"导入插件…",
-                              BS_PUSHBUTTON | WS_TABSTOP, IDC_IMPORT);
+                              BS_PUSHBUTTON | WS_TABSTOP, IDC_PLUGIN_IMPORT);
   g->open_folder_btn = create_ctrl(L"BUTTON", L"打开插件文件夹",
                                    BS_PUSHBUTTON | WS_TABSTOP, IDC_OPEN_FOLDER);
 
@@ -733,7 +733,7 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       }
       if (code != BN_CLICKED)
         break;
-      if (id == IDC_IMPORT) {
+      if (id == IDC_PLUGIN_IMPORT) {
         choose_import();
       } else if (id == IDC_OPEN_FOLDER) {
         std::error_code ec;

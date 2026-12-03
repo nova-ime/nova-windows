@@ -243,7 +243,7 @@ int64_t zip_entry_size(const fs::path& zip, const std::string& target_norm) {
   const std::streamoff total = in.tellg();
   if (total < 22)
     return 0;
-  const size_t tail_len = (size_t)(std::min)<std::streamoff>(total, 65557);
+  const size_t tail_len = static_cast<size_t>(total < 65557 ? total : 65557);
   std::vector<unsigned char> tail(tail_len);
   in.seekg(total - (std::streamoff)tail_len, std::ios::beg);
   if (!in.read(reinterpret_cast<char*>(tail.data()), (std::streamsize)tail_len))
