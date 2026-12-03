@@ -86,7 +86,18 @@ inline void set_layout(const wchar_t* key) {
                   key, (DWORD)((wcslen(key) + 1) * sizeof(wchar_t)));
 }
 
+// 仍保留在本体设置界面的核心开关；已迁入插件市场的旧开关（sp_abbrev、last_alts、
+// quanpin_partial、fuzzy_*）统一固定下发关闭，避免 1.0.5.5 升级用户残留界面无法关闭的幽灵开关。
+inline bool is_core_toggle(const char* option) {
+  return option &&
+         (strcmp(option, "full_shape") == 0 ||
+          strcmp(option, "ascii_punct") == 0 ||
+          strcmp(option, "english") == 0);
+}
+
 inline bool toggle(const Toggle& t) {
+  if (!is_core_toggle(t.option))
+    return false;
   DWORD v = 0, len = sizeof(v);
   if (RegGetValueW(HKEY_CURRENT_USER, WEASEL_REG_KEY, t.value_name,
                    RRF_RT_REG_DWORD, NULL, &v, &len) != ERROR_SUCCESS)
@@ -244,9 +255,7 @@ inline void set_caps_shift_to_chinese(bool on) {
 
 // 自动展开备选：auto（默认）/ focus_only（仅焦点或辅码）/ off（关闭）。
 inline std::wstring overview_mode() {
-  const std::wstring v = reg_string(L"NovaOverviewMode");
-  if (v == L"focus_only" || v == L"off")
-    return v;
+  // 备选展开策略已迁至插件市场（idle-reveal / last-word-alts），核心固定下发 auto，防止旧版残留幽灵配置。
   return L"auto";
 }
 
