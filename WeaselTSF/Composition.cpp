@@ -53,7 +53,11 @@ STDMETHODIMP CStartCompositionEditSession::DoEditSession(TfEditCookie ec) {
     // The old composition's range is still visible while its asynchronous
     // end session is pending. Position only after the new composition has
     // actually been created, not from the response handler's stale range.
-    _pTextService->_UpdateCompositionWindow(_pContext);
+    if (!_pTextService->_UpdateCompositionWindow(_pContext))
+      _pTextService->_FlushPendingUI();
+    hr = S_OK;
+  } else {
+    _pTextService->_FlushPendingUI();
   }
 
   return hr;
@@ -167,11 +171,15 @@ STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
   ULONG nSelection;
 
   if (FAILED(_pContext->QueryInterface(IID_ITfInsertAtSelection,
-                                       (LPVOID*)&pInsertAtSelection)))
+                                       (LPVOID*)&pInsertAtSelection))) {
+    _pTextService->_FlushPendingUI();
     return E_FAIL;
+  }
   if (FAILED(_pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &selection,
-                                     &nSelection)))
+                                     &nSelection))) {
+    _pTextService->_FlushPendingUI();
     return E_FAIL;
+  }
 
   // Nova: keep the position taken when this input started, inline or not.
   // Without inline preedit the composition is empty, so its start is still
@@ -189,8 +197,9 @@ STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
     pRange = selection.range;
   }
 
-  if ((_pContextView->GetTextExt(ec, pRange, &rc, &fClipped)) == S_OK &&
-      (rc.left != 0 || rc.top != 0)) {
+  bool gotRect = (_pContextView->GetTextExt(ec, pRange, &rc, &fClipped)) == S_OK &&
+                 (rc.left != 0 || rc.top != 0);
+  if (gotRect) {
     // get the foreground window pos and check if rc from GetTextExt is out of
     // window
     if (_enhancedPosition) {
@@ -218,6 +227,36 @@ STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
       _pTextService->_inputRcSet = true;
     }
     _pTextService->_SetCompositionPosition(rc);
+  } else {
+    // 自绘输入框（如搜索栏、微信、游戏窗口）GetTextExt 可能失败或返回 (0,0,0,0)：
+    // 尝试用 GUITHREADINFO 光标位置或前景窗底部兜底，并始终刷新候选 UI，避免候选框完全不出现
+    // （nova-windows#1、nova-windows#13）。
+    RECT fallback = {};
+    bool haveFallback = false;
+    GUITHREADINFO gti = {};
+    gti.cbSize = sizeof(gti);
+    if (::GetGUIThreadInfo(::GetCurrentThreadId(), &gti) && gti.hwndCaret) {
+      fallback = gti.rcCaret;
+      ::MapWindowPoints(gti.hwndCaret, HWND_DESKTOP, reinterpret_cast<LPPOINT>(&fallback), 2);
+      if (fallback.left != 0 || fallback.top != 0)
+        haveFallback = true;
+    }
+    if (!haveFallback) {
+      HWND hwnd = ::GetForegroundWindow();
+      RECT wr = {};
+      if (hwnd && ::GetWindowRect(hwnd, &wr)) {
+        fallback.left = wr.left + 24;
+        fallback.right = fallback.left + 1;
+        fallback.top = (wr.bottom > wr.top + 80) ? (wr.bottom - 80) : wr.top;
+        fallback.bottom = fallback.top + 20;
+        haveFallback = true;
+      }
+    }
+    if (haveFallback) {
+      _pTextService->_SetCompositionPosition(fallback);
+    } else {
+      _pTextService->_FlushPendingUI();
+    }
   }
   return S_OK;
 }
@@ -247,6 +286,7 @@ void WeaselTSF::_SetCompositionPosition(const RECT& rc) {
     _fCUASWorkaroundTested = TRUE;
     if (rc.top == rc.bottom) {
       _fCUASWorkaroundEnabled = TRUE;
+      _FlushPendingUI();
       return;
     }
   }

@@ -54,6 +54,7 @@ class CCandidateList : public ITfIntegratableCandidateListUIElement,
   void DestroyAll();
   void StartUI();
   void EndUI();
+  bool IsUILess() const { return _uiStarted && !_pbShow; }
 
   com_ptr<ITfContext> GetContextDocument();
   bool GetIsReposition() {

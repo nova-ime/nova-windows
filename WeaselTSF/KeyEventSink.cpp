@@ -139,8 +139,25 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
       else if (ke.keycode == ibus::Down)
         ke.keycode = ibus::Up;
     }
-    if (!keyCountToSimulate)
-      *pfEaten = (BOOL)m_client.ProcessKeyEvent(ke);
+    if (!keyCountToSimulate) {
+      // UI-less 模式（全屏独占游戏如英雄联盟自绘 1..9 普通候选列表，看不到 Nova 词块树）：
+      // 纯数字键直接按当前页列表选词，避免被 nova_tree_keys 吞掉（nova-windows#13）。
+      if (_cand->IsUILess() && _status.composing && ke.mask == ibus::NULL_MASK &&
+          ke.keycode >= '1' && ke.keycode <= '9') {
+        UINT cand_count = 0;
+        _cand->GetCount(&cand_count);
+        const size_t idx = static_cast<size_t>(ke.keycode - '1');
+        if (idx < cand_count) {
+          m_client.SelectCandidateOnCurrentPage(idx);
+          m_client.ProcessKeyEvent(0);
+          *pfEaten = TRUE;
+        } else {
+          *pfEaten = (BOOL)m_client.ProcessKeyEvent(ke);
+        }
+      } else {
+        *pfEaten = (BOOL)m_client.ProcessKeyEvent(ke);
+      }
+    }
 
     if (ke.keycode == ibus::Caps_Lock) {
       if (prevKeyEvent.keycode == ibus::Caps_Lock && prevfEaten == TRUE &&
