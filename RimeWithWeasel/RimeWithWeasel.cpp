@@ -41,8 +41,18 @@ static bool FillNovaData(RimeSessionId session_id, NovaData& nova) {
   nova.has_tree = NovaProperty(session_id, "nova_tree", 8192, nova.tree);
   nova.has_list = NovaProperty(session_id, "nova_list", 1024, nova.list);
   if (!nova.has_tree && !nova.has_list) {
-    nova.clear();
-    return false;
+    // 方案本身仍是 nova（例如五笔单字重码、标点符号表、自定义短语等普通列表场景）时，
+    // 仍由 NovaRenderer 用同一套主题绘制，避免在普通白底小狼毫面板与深色 Nova 面板之间反复闪烁（nova-windows#23）。
+    bool is_nova_schema = false;
+    RIME_STRUCT(RimeStatus, status);
+    if (rime_api->get_status(session_id, &status)) {
+      is_nova_schema = status.schema_id && strcmp(status.schema_id, "nova") == 0;
+      rime_api->free_status(&status);
+    }
+    if (!is_nova_schema) {
+      nova.clear();
+      return false;
+    }
   }
   nova.has_cursor = NovaProperty(session_id, "nova_cursor", 32, nova.cursor);
   nova.has_raw = NovaProperty(session_id, "nova_qp_raw", 4096, nova.qp_raw);
