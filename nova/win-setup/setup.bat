@@ -75,6 +75,12 @@ if not exist "%R%\ggml-install\lib\ggml-cpu.lib" goto fail
 
 echo [setup] == build
 call "%~dp0build.bat" || goto fail
+echo [setup] == check NSIS (makensis.exe)
+if not exist "%ProgramFiles(x86)%\NSIS\makensis.exe" if not exist "%ProgramFiles%\NSIS\makensis.exe" if not exist "%R%\tools\nsis\makensis.exe" (
+  where makensis.exe >nul 2>&1 || (
+    where winget >nul 2>&1 && winget install --id NSIS.NSIS -e --silent --accept-package-agreements --accept-source-agreements
+  )
+)
 echo [setup] SETUP_OK
 exit /b 0
 

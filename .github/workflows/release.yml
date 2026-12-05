@@ -1,0 +1,356 @@
+name: Release (Windows + SignPath)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without leading v (e.g. 1.0.6)'
+        required: true
+        default: '1.0.6'
+      macos_ref:
+        description: 'Branch or tag of nova-ime/nova-macos to pull shared nova-lm / nova-ui / schema from'
+        required: true
+        default: 'nova'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  NOVA_ROOT: C:\nova
+
+jobs:
+  build-binaries:
+    name: Build Windows Binaries (x64 + Win32)
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      vi_version: ${{ steps.meta.outputs.vi_version }}
+      unsigned_artifact_id: ${{ steps.upload_bins.outputs.artifact-id }}
+    steps:
+      - name: Resolve version metadata
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VER="${{ inputs.version }}"
+          else
+            VER="${GITHUB_REF_NAME#v}"
+          fi
+          VI_VER="$(echo "${VER}.0.0.0" | cut -d. -f1-4)"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "vi_version=${VI_VER}" >> "$GITHUB_OUTPUT"
+          echo "Building Nova Windows v${VER} (VI=${VI_VER})"
+
+      - name: Checkout nova-windows
+        uses: actions/checkout@v4
+        with:
+          path: nova-windows
+          submodules: true
+          fetch-depth: 1
+
+      - name: Checkout nova-macos (shared nova-lm / nova-ui)
+        uses: actions/checkout@v4
+        with:
+          repository: nova-ime/nova-macos
+          ref: ${{ inputs.macos_ref || 'nova' }}
+          path: nova-macos
+          fetch-depth: 1
+
+      - name: Cache C:\nova pinned dependencies (Boost, ggml, librime deps)
+        uses: actions/cache@v4
+        with:
+          path: |
+            C:\nova\dl
+            C:\nova\tools
+            C:\nova\deps
+            C:\nova\ggml-install
+          key: nova-win-deps-v1-${{ hashFiles('nova-windows/nova/win-setup/versions.bat') }}
+
+      - name: Stage repositories into C:\nova
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:NOVA_ROOT" | Out-Null
+          cmd /c mklink /J "$env:NOVA_ROOT\nova-windows" "$PWD\nova-windows"
+          cmd /c mklink /J "$env:NOVA_ROOT\nova-macos" "$PWD\nova-macos"
+
+      - name: Set up pinned deps and build binaries
+        shell: cmd
+        run: |
+          call "%NOVA_ROOT%\nova-windows\nova\win-setup\setup.bat"
+          if errorlevel 1 exit /b 1
+
+      - name: Stage signable binaries
+        shell: pwsh
+        run: |
+          $stage = "$PWD\stage-binaries"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          $files = @(
+            "weasel.dll",
+            "weaselx64.dll",
+            "NovaServer.exe",
+            "WeaselDeployer.exe",
+            "NovaPlugins.exe",
+            "WeaselSetup.exe",
+            "rime.dll",
+            "rime_deployer.exe"
+          )
+          foreach ($f in $files) {
+            $src = "$env:NOVA_ROOT\nova-windows\output\$f"
+            if (-not (Test-Path $src)) {
+              Write-Error "Missing built binary: $src"
+              exit 1
+            }
+            Copy-Item -Force $src "$stage\$f"
+          }
+          Get-ChildItem $stage | Format-Table Name, Length
+
+      - name: Upload unsigned binaries artifact
+        id: upload_bins
+        uses: actions/upload-artifact@v4
+        with:
+          name: nova-binaries-unsigned
+          path: stage-binaries/
+          if-no-files-found: error
+
+  sign-binaries:
+    name: Sign Binaries via SignPath
+    needs: build-binaries
+    if: ${{ vars.SIGNPATH_ENABLED == 'true' }}
+    runs-on: windows-latest
+    steps:
+      - name: Submit binaries signing request to SignPath
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_BINARIES_ARTIFACT_SLUG || 'binaries' }}
+          github-artifact-id: ${{ needs.build-binaries.outputs.unsigned_artifact_id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-binaries
+
+      - name: Upload signed binaries artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nova-binaries-signed
+          path: signed-binaries/
+          if-no-files-found: error
+
+  package-installer:
+    name: Build Data & Package NSIS Installer
+    needs: [build-binaries, sign-binaries]
+    if: ${{ always() && needs.build-binaries.result == 'success' && (needs.sign-binaries.result == 'success' || needs.sign-binaries.result == 'skipped') }}
+    runs-on: windows-latest
+    outputs:
+      installer_artifact_id: ${{ steps.upload_installer.outputs.artifact-id }}
+      installer_name: Nova-${{ needs.build-binaries.outputs.version }}-installer.exe
+    steps:
+      - name: Checkout nova-windows
+        uses: actions/checkout@v4
+        with:
+          path: nova-windows
+          fetch-depth: 1
+
+      - name: Checkout nova-macos (schema, lua, themes, built-in plugins)
+        uses: actions/checkout@v4
+        with:
+          repository: nova-ime/nova-macos
+          ref: ${{ inputs.macos_ref || 'nova' }}
+          path: nova-macos
+          fetch-depth: 1
+
+      - name: Download signed binaries (if SignPath enabled)
+        if: ${{ needs.sign-binaries.result == 'success' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: nova-binaries-signed
+          path: nova-windows/output
+
+      - name: Download unsigned binaries (dry-run / pre-SignPath)
+        if: ${{ needs.sign-binaries.result == 'skipped' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: nova-binaries-unsigned
+          path: nova-windows/output
+
+      - name: Cache dictionary & language model downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            nova-macos/.scratch/wanxiang
+            nova-macos/nova-lm/model
+          key: nova-data-v1-${{ hashFiles('nova-macos/scripts/wanxiang/setup-wanxiang.sh', 'nova-macos/scripts/fetch-model.sh') }}
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Prepare dictionary, built-in plugins, and Nova-1 model
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Ensure python3 resolves to actions/setup-python instead of the WindowsApps stub.
+          mkdir -p "$RUNNER_TEMP/pybin"
+          PY_EXE="$(command -v python)"
+          printf '#!/bin/sh\nexec "%s" "$@"\n' "$PY_EXE" > "$RUNNER_TEMP/pybin/python3"
+          chmod +x "$RUNNER_TEMP/pybin/python3"
+          export PATH="$RUNNER_TEMP/pybin:$PATH"
+          python3 --version
+
+          cd nova-macos
+          bash scripts/wanxiang/setup-wanxiang.sh
+          bash scripts/fetch-model.sh
+
+          D="../nova-windows/output/nova-data"
+          rm -rf "$D"
+          mkdir -p "$D/lua" "$D/nova_lm" "$D/nova_aux" "$D/nova_themes" "$D/en_dicts"
+
+          cp nova-schema/nova.schema.yaml nova-schema/default.yaml \
+             nova-schema/symbols.yaml nova-schema/symbols.custom.yaml \
+             nova-schema/nova_lexicon.txt nova-schema/nova_quanpin.txt nova-schema/nova_rare.txt \
+             .scratch/wanxiang/nova_wx.dict.yaml .scratch/wanxiang/nova_wx_jp.dict.yaml \
+             "$D/"
+          cp nova-schema/lua/*.lua "$D/lua/"
+          cp nova-schema/en_dicts/*.dict.yaml "$D/en_dicts/"
+          cp nova-ui/themes/*.yaml "$D/nova_themes/"
+          cp .scratch/wanxiang/aux/nova_wx.base.txt "$D/nova_aux/nova_wx.base.txt"
+
+          cp -R plugins "$D/plugins"
+          for x in zrm flypy moqi; do
+            cp ".scratch/wanxiang/aux/nova_aux_${x}.txt" "$D/plugins/aux-${x}/codes.tsv"
+          done
+          python3 -I -B scripts/novaplugin.py seal "$D"/plugins/aux-*
+          python3 -I -B scripts/novaplugin.py check "$D"/plugins/* \
+            --quanpin nova-schema/nova_quanpin.txt \
+            --base .scratch/wanxiang/aux/nova_wx.base.txt
+
+          cp nova-lm/model/gpt2.gguf nova-lm/model/charmap.tsv "$D/nova_lm/"
+          cp ../nova-windows/output/data/weasel.yaml ../nova-windows/nova/help.html "$D/"
+          cp ../nova-windows/LICENSE.txt ../nova-windows/output/LICENSE.txt
+
+      - name: Precompile Rime dictionaries on Windows
+        shell: pwsh
+        run: |
+          $out = "$PWD\nova-windows\output"
+          $data = "$out\nova-data"
+          $env:PATH = "$out;$env:PATH"
+          & "$out\rime_deployer.exe" --build "$data" "$data"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "$data\build\nova_wx.table.bin")) {
+            Write-Error "Missing compiled dictionary: $data\build\nova_wx.table.bin"
+            exit 1
+          }
+          Remove-Item -Force -ErrorAction SilentlyContinue `
+            "$data\nova_wx.dict.yaml", "$data\nova_wx_jp.dict.yaml", `
+            "$data\installation.yaml", "$data\user.yaml"
+          Get-ChildItem "$data" -Filter "*.userdb" -Directory | Remove-Item -Recurse -Force
+
+      - name: Ensure NSIS is installed
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis.exe -ErrorAction SilentlyContinue) -and
+              -not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
+            choco install nsis -y --no-progress
+          }
+
+      - name: Package NSIS installer
+        shell: cmd
+        run: |
+          mkdir "%NOVA_ROOT%" 2>nul
+          mklink /J "%NOVA_ROOT%\nova-windows" "%CD%\nova-windows"
+          call "%NOVA_ROOT%\nova-windows\nova\win-setup\pack.bat" "${{ needs.build-binaries.outputs.version }}" "${{ needs.build-binaries.outputs.vi_version }}"
+          if errorlevel 1 exit /b 1
+
+      - name: Upload unsigned installer artifact
+        id: upload_installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: nova-installer-unsigned
+          path: nova-windows/output/archives/Nova-${{ needs.build-binaries.outputs.version }}-installer.exe
+          if-no-files-found: error
+
+  sign-installer:
+    name: Sign Installer via SignPath
+    needs: [build-binaries, package-installer]
+    if: ${{ vars.SIGNPATH_ENABLED == 'true' }}
+    runs-on: windows-latest
+    steps:
+      - name: Submit installer signing request to SignPath
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_INSTALLER_ARTIFACT_SLUG || 'installer' }}
+          github-artifact-id: ${{ needs.package-installer.outputs.installer_artifact_id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-installer
+
+      - name: Verify Authenticode signature & generate SHA256SUMS
+        shell: pwsh
+        run: |
+          $exe = "signed-installer\Nova-${{ needs.build-binaries.outputs.version }}-installer.exe"
+          $sig = Get-AuthenticodeSignature $exe
+          Write-Host "Signature status: $($sig.Status) | Subject: $($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne 'Valid') {
+            Write-Error "Invalid Authenticode signature: $($sig.Status)"
+            exit 1
+          }
+          $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
+          "$hash  Nova-${{ needs.build-binaries.outputs.version }}-installer.exe" | Out-File -Encoding ascii "signed-installer\SHA256SUMS"
+
+      - name: Upload signed installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nova-installer-signed
+          path: signed-installer/
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish Draft GitHub Release
+    needs: [build-binaries, package-installer, sign-installer]
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.package-installer.result == 'success' && (needs.sign-installer.result == 'success' || needs.sign-installer.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download signed installer
+        if: ${{ needs.sign-installer.result == 'success' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: nova-installer-signed
+          path: release-assets
+
+      - name: Download unsigned installer (pre-SignPath)
+        if: ${{ needs.sign-installer.result == 'skipped' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: nova-installer-unsigned
+          path: release-assets
+
+      - name: Ensure SHA256SUMS exists
+        run: |
+          cd release-assets
+          if [ ! -f SHA256SUMS ]; then
+            sha256sum Nova-*.exe > SHA256SUMS
+          fi
+          cat SHA256SUMS
+
+      - name: Create Draft GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          files: |
+            release-assets/Nova-*.exe
+            release-assets/SHA256SUMS

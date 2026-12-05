@@ -37,6 +37,7 @@ if not exist "%W%\lib64" mkdir "%W%\lib64"
 copy /y "%LR%\dist\include\rime_*.h" "%W%\include\" >nul || goto fail
 copy /y "%LR%\dist\lib\rime.lib" "%W%\lib64\" >nul || goto fail
 copy /y "%LR%\dist\lib\rime.dll" "%W%\output\" >nul || goto fail
+if exist "%LR%\dist\bin\rime_deployer.exe" copy /y "%LR%\dist\bin\rime_deployer.exe" "%W%\output\" >nul || goto fail
 rem Build Tools has no MFC; the .rc files only need afxres.h for winres.h, so use a stub
 copy /y "%~dp0inc\afxres.h" "%W%\include\afxres.h" >nul || goto fail
 call :weasel64 || goto fail

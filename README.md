@@ -323,5 +323,6 @@ QQ 群「星语输入法交流群1」，群号 **1130358110**。用法交流、�
 - [魔然](https://github.com/rimeinn/rime-moran)：`default.yaml` 的底子。
 - [雾凇拼音](https://github.com/iDvel/rime-ice)（GPL-3.0）：搜狗双拼的键位规则；中英混输的英文词库。
 - [nova-windows#11](https://github.com/nova-ime/nova-windows/issues/11) 的调优包作者：中英混输「看字母能不能切成完整拼音」的判断方法和句中英文的拆分。
+- Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).
 
 许可证：[GPL-3.0](LICENSE.txt)。
