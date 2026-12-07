@@ -72,6 +72,8 @@ class WeaselTrayIcon : public CSystemTray {
   // Captures the tray-relevant state and posts a refresh request to the server
   // message thread. Never calls Shell_NotifyIcon itself.
   void RequestRefresh();
+  void RequestRefresh(const weasel::UIStyle& style,
+                      const weasel::Status& status);
   void DisableRefresh();
 
   // Runs on the server message thread (no g_api_mutex held).

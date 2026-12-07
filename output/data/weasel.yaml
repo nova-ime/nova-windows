@@ -8,6 +8,16 @@ app_options:
     ascii_mode: true
   conhost.exe:
     ascii_mode: true
+  # WPS Office 在空 TSF 组合（inline_preedit: false）下 GetTextExt 常返回无效/右下角坐标；
+  # 对 WPS 各组件默认启用行内预编辑以保证候选框跟随光标。
+  wps.exe:
+    inline_preedit: true
+  et.exe:
+    inline_preedit: true
+  wpp.exe:
+    inline_preedit: true
+  wpsoffice.exe:
+    inline_preedit: true
 
 # Nova: 中/英/全 shows on the tray icon, not next to the caret.
 show_notifications: false

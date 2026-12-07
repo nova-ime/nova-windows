@@ -18,6 +18,7 @@ class ClientImpl {
   void EndMaintenance();
   bool Echo();
   bool ProcessKeyEvent(KeyEvent const& keyEvent);
+  void StageSurroundingText(std::wstring const& text);
   bool CommitComposition();
   bool ClearComposition();
   bool SelectCandidateOnCurrentPage(size_t index);
@@ -28,6 +29,7 @@ class ClientImpl {
   void FocusIn();
   void FocusOut();
   void TrayCommand(UINT menuId);
+  void SetOutOfProcessUI(bool oop, HWND notifyHwnd);
   bool GetResponseData(ResponseHandler const& handler);
 
  protected:
@@ -43,6 +45,9 @@ class ClientImpl {
   UINT session_id;
   std::wstring app_name;
   bool is_ime;
+  bool oop_ui = false;
+  HWND notify_hwnd = nullptr;
+  std::wstring pending_surrounding_;
 
   PipeChannel<PipeMessage> channel;
 };

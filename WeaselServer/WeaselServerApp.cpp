@@ -72,6 +72,21 @@ int WeaselServerApp::Run() {
   m_handler->Initialize();
   LOG(INFO) << "Rime handler initialized";
   m_handler->OnUpdateUI([this]() { tray_icon.RequestRefresh(); });
+  m_handler->OnTrayStateChanged(
+      [this](const weasel::UIStyle& style, const weasel::Status& status) {
+        tray_icon.RequestRefresh(style, status);
+      });
+  m_ui.SetCallback([this](size_t* const sel, size_t* const hov,
+                          bool* const next, bool* const scroll_next) {
+    m_server.WithApiLock([this, sel, hov, next, scroll_next]() {
+      m_handler->HandleServerUICallback(sel, hov, next, scroll_next);
+    });
+  });
+  m_ui.novaCallback() = [this](int kind, int value) {
+    m_server.WithApiLock([this, kind, value]() {
+      m_handler->HandleServerNovaAction(kind, value);
+    });
+  };
 
   LOG(INFO) << "creating tray icon";
   if (!tray_icon.Create(m_server.GetHWnd()))

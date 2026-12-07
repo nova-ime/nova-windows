@@ -161,8 +161,11 @@ STDMETHODIMP CLangBarItemButton::OnClick(TfLBIClick click,
       _pLangBarItemSink->OnUpdate(TF_LBI_STATUS | TF_LBI_ICON);
     }
   } else if (click == TF_LBI_CLK_RIGHT) {
-    /* Open menu */
-    HWND hwnd = _pTextService->_GetFocusedContextWindow();
+    /* Open menu via a dedicated temporary popup host HWND rather than the
+     * focused/InputHost window to prevent Explorer 0xc0000409 crashes (#1760). */
+    HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"NovaMenuHost",
+                                WS_POPUP, 0, 0, 0, 0, HWND_DESKTOP, NULL,
+                                g_hInst, NULL);
     if (hwnd != NULL) {
       LANGID langid = get_language_id();
       HMENU menu;
@@ -175,11 +178,15 @@ STDMETHODIMP CLangBarItemButton::OnClick(TfLBIClick click,
       }
       HMENU popupMenu = GetSubMenu(menu, 0);
       nova::check_menu(popupMenu);
+      SetForegroundWindow(hwnd);
       UINT wID = TrackPopupMenuEx(
           popupMenu, TPM_NONOTIFY | TPM_RETURNCMD | TPM_HORPOSANIMATION, pt.x,
           pt.y, hwnd, NULL);
+      PostMessageW(hwnd, WM_NULL, 0, 0);
       DestroyMenu(menu);
-      _pTextService->_HandleLangBarMenuSelect(wID);
+      DestroyWindow(hwnd);
+      if (wID != 0)
+        _pTextService->_HandleLangBarMenuSelect(wID);
     }
   }
   return S_OK;
@@ -258,17 +265,25 @@ STDMETHODIMP CLangBarItemButton::UnadviseSink(DWORD dwCookie) {
 }
 
 void CLangBarItemButton::UpdateWeaselStatus(weasel::Status stat) {
+  bool changed = !_statusInitialized;
+  _statusInitialized = true;
   if (stat.ascii_mode != ascii_mode) {
     ascii_mode = stat.ascii_mode;
+    changed = true;
   }
-  full_shape = stat.full_shape;
+  if (stat.full_shape != full_shape) {
+    full_shape = stat.full_shape;
+    changed = true;
+  }
   if (_current_schema_zhung_icon != _style.current_zhung_icon) {
     _current_schema_zhung_icon = _style.current_zhung_icon;
+    changed = true;
   }
   if (_current_schema_ascii_icon != _style.current_ascii_icon) {
     _current_schema_ascii_icon = _style.current_ascii_icon;
+    changed = true;
   }
-  if (_pLangBarItemSink) {
+  if (changed && _pLangBarItemSink) {
     _pLangBarItemSink->OnUpdate(TF_LBI_STATUS | TF_LBI_ICON);
   }
 }
@@ -411,17 +426,27 @@ void WeaselTSF::_UninitLanguageBar() {
 void WeaselTSF::_UpdateLanguageBar(weasel::Status stat) {
   if (!_pLangBarButton)
     return;
-  DWORD flags;
-  _GetCompartmentDWORD(flags, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION);
+  DWORD flags = 0;
+  const bool got =
+      _GetCompartmentDWORD(flags, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION) ==
+      S_OK;
+  DWORD newFlags = flags;
   if (stat.ascii_mode)
-    flags &= (~TF_CONVERSIONMODE_NATIVE);
+    newFlags &= (~TF_CONVERSIONMODE_NATIVE);
   else
-    flags |= TF_CONVERSIONMODE_NATIVE;
+    newFlags |= TF_CONVERSIONMODE_NATIVE;
   if (stat.full_shape)
-    flags |= TF_CONVERSIONMODE_FULLSHAPE;
+    newFlags |= TF_CONVERSIONMODE_FULLSHAPE;
   else
-    flags &= (~TF_CONVERSIONMODE_FULLSHAPE);
-  _SetCompartmentDWORD(flags, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION);
+    newFlags &= (~TF_CONVERSIONMODE_FULLSHAPE);
+  // Only write the compartment when conversion flags actually change;
+  // writing unconditionally on every keystroke triggers Word 2-3s lag (#1890).
+  if (!got || newFlags != flags) {
+    _inCompartmentUpdate = true;
+    _SetCompartmentDWORD(newFlags,
+                         GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION);
+    _inCompartmentUpdate = false;
+  }
 
   _pLangBarButton->UpdateWeaselStatus(stat);
 }

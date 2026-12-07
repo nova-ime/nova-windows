@@ -212,6 +212,13 @@ size_t CCandidateList::CandidateCount() const {
   return _ui ? _ui->ctx().cinfo.candies.size() : 0;
 }
 
+std::wstring CCandidateList::FirstCandidateText() const {
+  if (!_ui)
+    return {};
+  const auto& candies = _ui->ctx().cinfo.candies;
+  return candies.empty() ? std::wstring() : candies[0].str;
+}
+
 void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
   if (_ui->style().inline_preedit) {
     _ui->style().client_caps |= weasel::INLINE_PREEDIT_CAPABLE;
@@ -240,12 +247,14 @@ void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
     nova_diag::LogIfChanged(
         "tsf.FakeUILess",
         "pbShow=0 but host never queried candidates; fallback to WeaselPanel");
-    _ui->style() = _style;
-    _MakeUIWindow();
-    _ui->Refresh();
+    if (!_oopUI) {
+      _ui->style() = _style;
+      _MakeUIWindow();
+      _ui->Refresh();
+    }
   }
 
-  if (_pbShow || _fakeUILess) {
+  if (!_oopUI && (_pbShow || _fakeUILess)) {
     Show(status.composing ? TRUE : FALSE);
   }
 }
@@ -255,7 +264,8 @@ void CCandidateList::UpdateStyle(const UIStyle& sty) {
 }
 
 void CCandidateList::UpdateInputPosition(RECT const& rc) {
-  _ui->UpdateInputPosition(rc);
+  if (!_oopUI)
+    _ui->UpdateInputPosition(rc);
 }
 
 void CCandidateList::Destroy() {
@@ -375,7 +385,7 @@ void CCandidateList::StartUI() {
             active ? "yes" : "null", fullscreen ? 1 : 0));
   }
   // pUIElementMgr->UpdateUIElement(uiid);
-  if (_pbShow) {
+  if (!_oopUI && _pbShow) {
     _ui->style() = _style;
     _MakeUIWindow();
     if (!_ui_warmed_up && _ui->hwnd() != nullptr) {
@@ -403,7 +413,13 @@ void CCandidateList::EndUI() {
   _uiStarted = false;
   _uiElementQueried = false;
   _fakeUILess = false;
-  _DisposeUIWindow();
+  // Hide and reuse the HWND/SwapChain across compositions instead of tearing
+  // down and recreating DComp/DXGI on every single word commit (#1929, #1652).
+  // Reset input position so the next composition never flashes at a stale caret (#2001).
+  if (_ui) {
+    _ui->Hide();
+    _ui->ResetInputPosition();
+  }
 }
 
 com_ptr<ITfContext> CCandidateList::GetContextDocument() {
@@ -416,6 +432,7 @@ void CCandidateList::_DisposeUIWindow() {
   }
 
   _ui->Destroy();
+  _uiOwnerWnd = nullptr;
 }
 
 void CCandidateList::_DisposeUIWindowAll() {
@@ -426,23 +443,19 @@ void CCandidateList::_DisposeUIWindowAll() {
   // call _ui->Destroy(true) to clean resources
   _ui->Destroy(true);
   _ui_warmed_up = false;
+  _uiOwnerWnd = nullptr;
 }
 
 void CCandidateList::_MakeUIWindow() {
   HWND p = _GetActiveWnd();
-  if (!_ui->HasInputPosition()) {
-    HWND ref = p ? p : ::GetForegroundWindow();
-    RECT wr = {};
-    if (ref && ::GetWindowRect(ref, &wr)) {
-      RECT fallback = {};
-      fallback.left = wr.left + 24;
-      fallback.right = fallback.left + 1;
-      fallback.top = (wr.bottom > wr.top + 80) ? (wr.bottom - 80) : wr.top;
-      fallback.bottom = fallback.top + 20;
-      _ui->UpdateInputPosition(fallback);
-    }
+  if (_ui->hwnd() != nullptr && p != _uiOwnerWnd) {
+    _ui->Destroy(false);
+    _uiOwnerWnd = nullptr;
   }
-  _ui->Create(p);
+  if (_ui->hwnd() == nullptr) {
+    _ui->Create(p);
+    _uiOwnerWnd = p;
+  }
 }
 
 void WeaselTSF::_UpdateUI(const Context& ctx, const Status& status) {
@@ -474,16 +487,12 @@ void WeaselTSF::_DeleteCandidateList() {
 }
 
 void WeaselTSF::_SelectCandidateOnCurrentPage(size_t index) {
-  m_client.SelectCandidateOnCurrentPage(index);
-  // simulate a VK_SELECT presskey to get data back and DoEditSession
-  // the simulated keycode must be the one make TranslateKeycode Non-Zero return
-  // fix me: are there any better ways?
-  INPUT inputs[2];
-  inputs[0].type = INPUT_KEYBOARD;
-  inputs[0].ki = {VK_SELECT, 0, 0, 0, 0};
-  inputs[1].type = INPUT_KEYBOARD;
-  inputs[1].ki = {VK_SELECT, 0, KEYEVENTF_KEYUP, 0, 0};
-  ::SendInput(sizeof(inputs) / sizeof(INPUT), inputs, sizeof(INPUT));
+  // Route mouse selection directly through NovaAction(NOVA_ACT_SELECT), which
+  // commits & responds synchronously over IPC, then run DoEditSession directly.
+  // Removes the fragile ::SendInput(VK_SELECT) hack that Excel drops (#1992).
+  m_client.NovaAction(weasel::NOVA_ACT_SELECT, static_cast<int>(index));
+  if (_pEditSessionContext)
+    _UpdateComposition(_pEditSessionContext);
 }
 
 void WeaselTSF::_HandleMousePageEvent(bool* const nextPage,

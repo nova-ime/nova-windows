@@ -7,12 +7,15 @@
 #include <atomic>
 #include <regex>
 #include <NovaDiagLog.h>
+#include <NovaLoaderLock.h>
 
 #pragma comment(lib, "dxguid.lib")
 
 namespace weasel {
 namespace {
 std::atomic<bool> g_processTerminating{false};
+// Raw TLS head has no destructor: thread/DLL detach must not release DXGI.
+thread_local D2D* deferredD2D = nullptr;
 
 UINT GetDpiForWindowCompat(HWND hwnd) {
   if (!hwnd)
@@ -24,6 +27,10 @@ UINT GetDpiForWindowCompat(HWND hwnd) {
 }
 }  // namespace
 
+bool IsLoaderLockHeld() {
+  return nova_win::IsLoaderLockHeld();
+}
+
 // DeviceResources implementation moved from cpp to header; provide definitions
 // here
 void MarkProcessTerminating() {
@@ -31,8 +38,10 @@ void MarkProcessTerminating() {
 }
 
 DeviceResources& DeviceResources::Get() {
-  static DeviceResources instance;
-  return instance;
+  // CRT static destruction runs under the loader lock. Explicit Reset() owns
+  // normal cleanup; let the OS reclaim any resources left at process exit.
+  static DeviceResources* const instance = new DeviceResources();
+  return *instance;
 }
 
 void DeviceResources::MarkProcessTerminating() {
@@ -56,6 +65,8 @@ DeviceResources::~DeviceResources() {
 }
 
 HRESULT DeviceResources::EnsureInitialized() {
+  if (IsLoaderLockHeld())
+    return E_UNEXPECTED;
   if (initialized)
     return S_OK;
   HRESULT hr = S_OK;
@@ -168,6 +179,8 @@ HRESULT DeviceResources::EnsureInitialized() {
 }
 
 void DeviceResources::Reset() {
+  if (IsLoaderLockHeld())
+    return;
   // release shared device resources so they can be recreated
   SafeReleaseAll(direct3dDevice, dxgiDevice, dxFactory, d2Factory, d2Device,
                  dcompDevice, m_pWriteFactory, wicFactory);
@@ -202,14 +215,35 @@ void D2D::ReleaseWindowResources() {
 
 D2D::D2D(UIStyle& style)
     : m_style(style), m_hWnd(nullptr), m_dpiX(96.0f), m_dpiY(96.0f) {
+  ReleaseDeferred();
   // Prepare shared device resources early so formats can be built before window
   DeviceResources::Get().EnsureInitialized();
   // initialize dpi scales even without window (defaults to 96 DPI)
   InitDpiInfo();
 }
 
+void D2D::DeferRelease(std::shared_ptr<D2D> d2d) {
+  if (!d2d)
+    return;
+  auto* object = d2d.get();
+  object->m_nextDeferred = deferredD2D;
+  object->m_deferredOwner = std::move(d2d);
+  deferredD2D = object;
+}
+
+void D2D::ReleaseDeferred() {
+  if (IsLoaderLockHeld())
+    return;
+  while (deferredD2D) {
+    auto* object = deferredD2D;
+    deferredD2D = object->m_nextDeferred;
+    object->m_nextDeferred = nullptr;
+    auto owner = std::move(object->m_deferredOwner);
+  }
+}
+
 void D2D::AttachWindow(HWND hwnd) {
-  if (m_hWnd == hwnd && swapChain) {
+  if (m_hWnd == hwnd && IsReady()) {
     // Keep DPI scale in sync when window stays the same but monitor DPI
     // changes.
     InitDpiInfo();
@@ -221,7 +255,7 @@ void D2D::AttachWindow(HWND hwnd) {
 }
 
 D2D::~D2D() {
-  if (DeviceResources::IsProcessTerminating()) {
+  if (DeviceResources::IsProcessTerminating() || IsLoaderLockHeld()) {
     for (auto& kv : textFormatCache) {
       DetachWithoutRelease(kv.second.format);
     }
@@ -241,6 +275,13 @@ D2D::~D2D() {
 }
 
 void D2D::InitDirect2D() {
+  if (IsLoaderLockHeld())
+    return;
+  const HWND hwnd = m_hWnd;
+  ReleaseWindowResources();
+  m_hWnd = hwnd;
+  dc.Reset();
+  m_pBrush.Reset();
   // clear device-dependent caches before reinitializing
   ClearDeviceDependentCaches();
   cachedIcon = nullptr;
@@ -266,8 +307,14 @@ void D2D::InitDirect2D() {
 
   // Create the Direct2D device context for this window (renders to
   // window-specific target)
-  HR(d2Device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
-                                   dc.ReleaseAndGetAddressOf()));
+  hr = d2Device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
+                                     dc.ReleaseAndGetAddressOf());
+  if (FAILED(hr)) {
+    DEBUG << "CreateDeviceContext failed: " << HRESULTToString(hr);
+    nova_diag::LogIfChanged("d2d.CreateDeviceContext",
+                            nova_diag::Format("failed hr=0x%08lX", hr));
+    return;
+  }
   dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
   dc->SetTextAntialiasMode((D2D1_TEXT_ANTIALIAS_MODE)m_style.antialias_mode);
 
@@ -368,14 +415,21 @@ void D2D::InitDirect2D() {
                                             description.Height));
 }
 
-void D2D::OnResize(UINT width, UINT height) {
-  if (width == 0 || height == 0)
-    return;
-  if (!dc || !swapChain || !visual || !target || !dcompDevice) {
+bool D2D::OnResize(UINT width, UINT height) {
+  if (width == 0 || height == 0 || IsLoaderLockHeld())
+    return false;
+  if (!IsReady()) {
     InitDirect2D();
-    if (!dc || !swapChain || !visual || !target || !dcompDevice)
-      return;
+    return IsReady();
   }
+  auto recover = [this](HRESULT result, const char* operation) {
+    DEBUG << operation << " failed: " << HRESULTToString(result);
+    nova_diag::LogIfChanged(
+        "d2d.OnResize",
+        nova_diag::Format("%s failed hr=0x%08lX", operation, result));
+    InitDirect2D();
+    return IsReady();
+  };
   // Release Direct2D resources
   dc->SetTarget(nullptr);
   bitmap.Reset();
@@ -385,31 +439,41 @@ void D2D::OnResize(UINT width, UINT height) {
       swapChain->ResizeBuffers(2, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, 0);
   if (hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_DEVICE_REMOVED) {
     DEBUG << "Device lost during ResizeBuffers: " << HRESULTToString(hr);
-    // attempt device recovery
     DeviceResources::Get().Reset();
-    // per-window resources will be recreated by re-initializing
-    InitDirect2D();
-    return;
+    return recover(hr, "ResizeBuffers");
   }
-  HR(hr);
+  // Never throw ComException out of TSF callbacks (#1883).
+  if (FAILED(hr))
+    return recover(hr, "ResizeBuffers");
   // Retrieve the new swap chain's back buffer
-  HR(swapChain->GetBuffer(
+  hr = swapChain->GetBuffer(
       0, __uuidof(surface.Get()),
-      reinterpret_cast<void**>(surface.ReleaseAndGetAddressOf())));
+      reinterpret_cast<void**>(surface.ReleaseAndGetAddressOf()));
+  if (FAILED(hr))
+    return recover(hr, "GetBuffer");
   // Create a new Direct2D bitmap pointing to the new swap chain surface
   D2D1_BITMAP_PROPERTIES1 properties = {};
   properties.pixelFormat.alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
   properties.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
   properties.bitmapOptions =
       D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
-  HR(dc->CreateBitmapFromDxgiSurface(surface.Get(), properties,
-                                     bitmap.ReleaseAndGetAddressOf()));
+  hr = dc->CreateBitmapFromDxgiSurface(surface.Get(), properties,
+                                       bitmap.ReleaseAndGetAddressOf());
+  if (FAILED(hr))
+    return recover(hr, "CreateBitmapFromDxgiSurface");
   // Point the device context to the new bitmap for rendering
   dc->SetTarget(bitmap.Get());
   // Update DirectComposition target and visual
-  HR(visual->SetContent(swapChain.Get()));
-  HR(target->SetRoot(visual.Get()));
-  HR(dcompDevice->Commit());
+  hr = visual->SetContent(swapChain.Get());
+  if (FAILED(hr))
+    return recover(hr, "SetContent");
+  hr = target->SetRoot(visual.Get());
+  if (FAILED(hr))
+    return recover(hr, "SetRoot");
+  hr = dcompDevice->Commit();
+  if (FAILED(hr))
+    return recover(hr, "Commit");
+  return true;
 }
 
 std::vector<std::wstring> ws_split(const std::wstring& in,

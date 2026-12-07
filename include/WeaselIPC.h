@@ -41,6 +41,11 @@ enum WEASEL_IPC_COMMAND {
 // on the server message thread instead of a pipe worker thread.
 #define WM_WEASEL_SERVICE_NOTIFY (WEASEL_IPC_LAST_COMMAND + 200)
 
+// Registered window message posted by NovaServer.exe to a thin TSF client's
+// hidden HWND_MESSAGE window when an out-of-process panel click/action commits
+// text or updates inline preedit.
+#define NOVA_SYNC_UI_MSG_NAME L"NovaServerSyncUI"
+
 namespace weasel {
 // Same numbering as NovaUIActionKind (nova-ui), plus paging.
 enum NovaActionKind {
@@ -96,6 +101,7 @@ struct RequestHandler {
   }
   virtual void FocusIn(DWORD param, DWORD session_id) {}
   virtual void FocusOut(DWORD param, DWORD session_id) {}
+  virtual void SetSurroundingText(std::wstring const& text, DWORD session_id) {}
   virtual void UpdateInputPosition(RECT const& rc, DWORD session_id) {}
   virtual void StartMaintenance() {}
   virtual void EndMaintenance() {}
@@ -142,6 +148,8 @@ class Client {
   bool Echo();
   // 请求服务处理按键消息
   bool ProcessKeyEvent(KeyEvent const& keyEvent);
+  // 预置下一次首键携带的光标前真实上文
+  void StageSurroundingText(std::wstring const& text);
   // 上屏正在編輯的文字
   bool CommitComposition();
   // 清除正在編輯的文字
@@ -162,6 +170,8 @@ class Client {
   void FocusOut();
   // 托盤菜單
   void TrayCommand(UINT menuId);
+  // 配置是否由 NovaServer 跨进程渲染候选窗，以及回传提交/同步通知的客户端隐藏窗口。
+  void SetOutOfProcessUI(bool oop, HWND notifyHwnd);
   // 读取server返回的数据
   bool GetResponseData(ResponseHandler handler);
 
@@ -188,6 +198,10 @@ class Server {
   // Callback invoked on the server message thread when a tray icon refresh is
   // requested from a pipe worker thread.
   void SetTrayRefreshCallback(std::function<void()> callback);
+
+  // Execute a server-UI-thread callback under the same API lock used by pipe
+  // worker threads so librime calls never race across threads.
+  void WithApiLock(std::function<void()> fn);
 
  private:
   ServerImpl* m_pImpl;

@@ -14,10 +14,8 @@ void Styler::Store(weasel::Deserializer::KeyType const& key,
     return;
 
   UIStyle& sty = *m_pTarget->p_style;
-  std::wstringstream ss(value);
-  boost::archive::text_wiarchive ia(ss);
-
-  TryDeserialize(ia, sty);
+  if (!nova_wire::DecodeUIStyle(value, sty))
+    nova_diag::LogIfChanged("ipc.deser", "style_decode_failed");
 }
 
 weasel::Deserializer::Ptr Styler::Create(weasel::ResponseParser* pTarget) {

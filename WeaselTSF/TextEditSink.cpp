@@ -20,13 +20,15 @@ static BOOL IsRangeCovered(TfEditCookie ec,
 STDMETHODIMP WeaselTSF::OnEndEdit(ITfContext* pContext,
                                   TfEditCookie ecReadOnly,
                                   ITfEditRecord* pEditRecord) {
-  BOOL fSelectionChanged;
+  BOOL fSelectionChanged = FALSE;
+  BOOL fExternalChanged = FALSE;
   IEnumTfRanges* pEnumTextChanges;
   ITfRange* pRange;
 
   /* did the selection change? */
   if (pEditRecord->GetSelectionStatus(&fSelectionChanged) == S_OK &&
       fSelectionChanged) {
+    fExternalChanged = TRUE;
     if (_IsComposing()) {
       /* if the caret moves out of composition range, stop the composition */
       TF_SELECTION tfSelection;
@@ -35,11 +37,14 @@ STDMETHODIMP WeaselTSF::OnEndEdit(ITfContext* pContext,
       if (pContext->GetSelection(ecReadOnly, TF_DEFAULT_SELECTION, 1,
                                  &tfSelection, &cFetched) == S_OK &&
           cFetched == 1) {
-        ITfRange* pRangeComposition;
-        if (_pComposition->GetRange(&pRangeComposition) == S_OK) {
-          if (!IsRangeCovered(ecReadOnly, tfSelection.range, pRangeComposition))
-            _EndComposition(pContext, true);
-          pRangeComposition->Release();
+        com_ptr<ITfRange> pSelRange;
+        pSelRange.Attach(tfSelection.range);
+        com_ptr<ITfRange> pRangeComposition;
+        if (_pComposition &&
+            _pComposition->GetRange(&pRangeComposition) == S_OK &&
+            pRangeComposition) {
+          if (pSelRange && !IsRangeCovered(ecReadOnly, pSelRange, pRangeComposition))
+            _AbortComposition(true);
         }
       }
     }
@@ -49,9 +54,19 @@ STDMETHODIMP WeaselTSF::OnEndEdit(ITfContext* pContext,
   if (pEditRecord->GetTextAndPropertyUpdates(TF_GTP_INCL_TEXT, NULL, 0,
                                              &pEnumTextChanges) == S_OK) {
     if (pEnumTextChanges->Next(1, &pRange, NULL) == S_OK) {
+      fExternalChanged = TRUE;
       pRange->Release();
     }
     pEnumTextChanges->Release();
+  }
+
+  if (fExternalChanged && !_IsComposing() && !_status.composing) {
+    if (_inDoEditSession || _justFinishedSelfEdit) {
+      _justFinishedSelfEdit = false;
+    } else {
+      _needSurroundingSync = true;
+      _hadExternalEdit = true;
+    }
   }
   return S_OK;
 }

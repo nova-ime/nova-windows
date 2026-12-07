@@ -37,13 +37,35 @@ bool ConvertKeyEvent(UINT vkey,
   // set keycode
   ibus::Keycode code = TranslateKeycode(vkey, kinfo);
   if (code) {
+    // Strip LOCK_MASK from non-character editing/navigation keys so Caps Lock
+    // ON never breaks BackSpace/Return/Escape/arrows while composing (#1814).
+    switch (code) {
+      case ibus::BackSpace:
+      case ibus::Return:
+      case ibus::KP_Enter:
+      case ibus::Escape:
+      case ibus::Tab:
+      case ibus::Delete:
+      case ibus::Left:
+      case ibus::Right:
+      case ibus::Up:
+      case ibus::Down:
+      case ibus::Home:
+      case ibus::End:
+      case ibus::Prior:
+      case ibus::Next:
+        result.mask &= ~ibus::LOCK_MASK;
+        break;
+      default:
+        break;
+    }
     result.keycode = code;
     return true;
   }
 
   const int buf_len = 8;
-  static WCHAR buf[buf_len];
-  static BYTE table[256];
+  WCHAR buf[buf_len] = {};
+  BYTE table[256] = {};
   // 清除Ctrl、Alt鍵狀態，以令ToUnicodeEx()返回字符
   memcpy(table, keyState, sizeof(table));
   table[VK_CONTROL] = 0;

@@ -1,4 +1,5 @@
 #include "StandardLayout.h"
+#include <algorithm>
 
 using namespace weasel;
 
@@ -7,9 +8,15 @@ const wstring StandardLayout::_next = L">";
 
 namespace {
 wstring FormatCandidateLabel(const wstring& label, const wchar_t* format) {
-  wchar_t buffer[128];
-  swprintf_s<128>(buffer, format, label.c_str());
-  return wstring(buffer);
+  if (!format || !*format)
+    return label;
+  wstring fmt(format);
+  const size_t pos = fmt.find(L"%s");
+  if (pos != wstring::npos) {
+    fmt.replace(pos, 2, label);
+    return fmt;
+  }
+  return label;
 }
 }  // namespace
 
@@ -23,11 +30,13 @@ CSize StandardLayout::_GetPreeditSize(const Text& text,
     for (size_t j = 0; j < attrs.size(); ++j)
       if (attrs[j].type == weasel::HIGHLIGHTED)
         range = attrs[j].range;
-    if (range.start < range.end) {
-      wstring before_str = preedit.substr(0, range.start);
-      wstring hilited_str =
-          preedit.substr(range.start, range.end - range.start);
-      wstring after_str = preedit.substr(range.end);
+    const size_t len = preedit.length();
+    const size_t rstart = (std::min<size_t>)(range.start, len);
+    const size_t rend = (std::min<size_t>)(range.end, len);
+    if (rstart < rend) {
+      wstring before_str = preedit.substr(0, rstart);
+      wstring hilited_str = preedit.substr(rstart, rend - rstart);
+      wstring after_str = preedit.substr(rend);
       CSize beforesz, hilitedsz, aftersz;
       _pD2D->GetTextSize(before_str, before_str.length(), pTextFormat,
                          &beforesz);

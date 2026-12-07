@@ -25,6 +25,18 @@ inline BOOL GetVersionEx2(LPOSVERSIONINFOW lpVersionInformation)
 
 static inline BOOL IsWinVersionGreaterThan(DWORD dwMajorVersion, DWORD dwMinorVersion)
 {
+	// Prefer RtlGetNtVersionNumbers (never shimmed by inherited __COMPAT_LAYER, e.g. QQ9.7 #1936).
+	HMODULE hNtDll = GetModuleHandleW(L"NTDLL");
+	if (hNtDll) {
+		typedef VOID(NTAPI* tRtlGetNtVersionNumbers)(LPDWORD, LPDWORD, LPDWORD);
+		auto fn = (tRtlGetNtVersionNumbers)GetProcAddress(hNtDll, "RtlGetNtVersionNumbers");
+		if (fn) {
+			DWORD maj = 0, min = 0, build = 0;
+			fn(&maj, &min, &build);
+			if (maj > 0)
+				return (maj == dwMajorVersion && min >= dwMinorVersion) || maj > dwMajorVersion;
+		}
+	}
 	OSVERSIONINFOEXW ovi = { sizeof ovi };
 	GetVersionEx2((LPOSVERSIONINFOW)&ovi);
 	if ((ovi.dwMajorVersion == dwMajorVersion && ovi.dwMinorVersion >= dwMinorVersion) || ovi.dwMajorVersion > dwMajorVersion)

@@ -54,6 +54,10 @@ class CCandidateList : public ITfIntegratableCandidateListUIElement,
   void DestroyAll();
   void StartUI();
   void EndUI();
+  // When true, NovaServer.exe renders the candidate window out-of-process and
+  // this TSF host creates zero D3D11/D2D/DComp/HWND resources.
+  void SetOutOfProcessUI(bool oop) { _oopUI = oop; }
+  bool IsOutOfProcessUI() const { return _oopUI; }
   // 宿主通过 ITfUIElementSink 声明隐藏输入法 UI（_pbShow == FALSE），且未触发假 UI-less 回退。
   bool IsUILess() const { return _uiStarted && !_pbShow && !_fakeUILess; }
   // 已确认宿主在 UpdateUIElement 中实际拉取过候选（真 UI-less 游戏）。
@@ -61,6 +65,7 @@ class CCandidateList : public ITfIntegratableCandidateListUIElement,
   // 宿主接管了 ITfUIElementSink（无论真假 UI-less，均同步一份预编辑到 TSF composition 以保底）。
   bool HasUILessSink() const { return _uiStarted && !_pbShow; }
   size_t CandidateCount() const;
+  std::wstring FirstCandidateText() const;
 
   com_ptr<ITfContext> GetContextDocument();
   bool GetIsReposition() {
@@ -92,11 +97,13 @@ class CCandidateList : public ITfIntegratableCandidateListUIElement,
       STYLE_ACTIVE_SELECTION;
 
   BOOL _pbShow;
+  bool _oopUI = false;
   bool _uiStarted = false;
   mutable bool _uiElementQueried = false;
   bool _fakeUILess = false;
   weasel::UIStyle _style;
   bool _ui_warmed_up = false;
+  HWND _uiOwnerWnd = nullptr;
 
   com_ptr<ITfContext> _pContextDocument;
 };

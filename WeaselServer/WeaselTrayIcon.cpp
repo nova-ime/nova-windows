@@ -44,11 +44,16 @@ BOOL WeaselTrayIcon::Create(HWND hTargetWnd) {
 }
 
 void WeaselTrayIcon::RequestRefresh() {
+  RequestRefresh(m_style, m_status);
+}
+
+void WeaselTrayIcon::RequestRefresh(const weasel::UIStyle& style,
+                                    const weasel::Status& status) {
   std::lock_guard<std::mutex> lock(m_state_mutex);
   if (!m_refresh_enabled) {
     return;
   }
-  m_pending_state = WeaselTrayIconState::From(m_style, m_status);
+  m_pending_state = WeaselTrayIconState::From(style, status);
   if (m_refresh_pending) {
     return;
   }
@@ -112,9 +117,7 @@ void WeaselTrayIcon::Refresh(const WeaselTrayIconState& state) {
      empty(for initialize)
   */
   if (mode != m_mode || m_schema_zhung_icon != state.current_zhung_icon ||
-      (m_schema_zhung_icon.empty() && state.current_zhung_icon.empty()) ||
-      m_schema_ascii_icon != state.current_ascii_icon ||
-      (m_schema_ascii_icon.empty() && state.current_ascii_icon.empty())) {
+      m_schema_ascii_icon != state.current_ascii_icon) {
     ShowIcon();
     m_mode = mode;
     m_schema_zhung_icon = state.current_zhung_icon;

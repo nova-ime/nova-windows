@@ -56,13 +56,18 @@ void ServerImpl::_Finailize() {
   }
 }
 
+static std::recursive_mutex g_api_mutex;
+
 LRESULT ServerImpl::OnColorChange(UINT uMsg,
                                   WPARAM wParam,
                                   LPARAM lParam,
                                   BOOL& bHandled) {
   if (IsUserDarkMode() != m_darkMode) {
     m_darkMode = IsUserDarkMode();
-    m_pRequestHandler->UpdateColorTheme(m_darkMode);
+    if (m_pRequestHandler) {
+      std::lock_guard<std::recursive_mutex> guard(g_api_mutex);
+      m_pRequestHandler->UpdateColorTheme(m_darkMode);
+    }
   }
   return 0;
 }
@@ -117,10 +122,16 @@ LRESULT ServerImpl::OnCommand(UINT uMsg,
   UINT uID = LOWORD(wParam);
   switch (uID) {
     case ID_WEASELTRAY_ENABLE_ASCII:
-      m_pRequestHandler->SetOption(lParam, "ascii_mode", true);
+      if (m_pRequestHandler) {
+        std::lock_guard<std::recursive_mutex> guard(g_api_mutex);
+        m_pRequestHandler->SetOption(lParam, "ascii_mode", true);
+      }
       return 0;
     case ID_WEASELTRAY_DISABLE_ASCII:
-      m_pRequestHandler->SetOption(lParam, "ascii_mode", false);
+      if (m_pRequestHandler) {
+        std::lock_guard<std::recursive_mutex> guard(g_api_mutex);
+        m_pRequestHandler->SetOption(lParam, "ascii_mode", false);
+      }
       return 0;
     default:;
   }
@@ -181,8 +192,6 @@ int ServerImpl::Stop() {
   PostMessage(WM_QUIT);
   return 0;
 }
-
-static std::mutex g_api_mutex;
 
 // Nova（nova-windows#18：第一次切到 Nova 时聊天软件、MyDockFinder 卡死）：每个请求都在 g_api_mutex 里
 // 排队处理，请求的程序在自己的界面线程上同步等回复。一个请求卡住，所有打字的程序都跟着卡。
@@ -282,6 +291,25 @@ DWORD ServerImpl::OnKeyEvent(WEASEL_IPC_COMMAND uMsg,
   if (!m_pRequestHandler /* || !m_pSharedMemory*/)
     return 0;
 
+  if (channel && channel->HasReceivedBody()) {
+    const wchar_t* buf =
+        reinterpret_cast<const wchar_t*>(channel->ReceiveBuffer());
+    if (buf) {
+      boost::interprocess::wbufferstream bs(const_cast<wchar_t*>(buf),
+                                            WEASEL_IPC_BUFFER_LENGTH);
+      std::wstring line;
+      while (bs.good()) {
+        std::getline(bs, line);
+        if (!bs.good() || line == L".")
+          break;
+        if (line.rfind(L"surrounding=", 0) == 0) {
+          m_pRequestHandler->SetSurroundingText(line.substr(12), lParam);
+          break;
+        }
+      }
+    }
+  }
+
   auto eat = [this](std::wstring& msg) -> bool {
     *channel << msg;
     return true;
@@ -331,25 +359,52 @@ DWORD ServerImpl::OnUpdateInputPosition(WEASEL_IPC_COMMAND uMsg,
    * top: -4096~4094 = 12bit（有符号，舍弃低1位）
    * left: -4096~4094 = 12bit（有符号，舍弃低1位）
    */
-  RECT rc;
-  int hi_res = (wParam >> 31) & 0x01;
-  rc.left = ((wParam & 0x7ff) - (wParam & 0x800)) << hi_res;
-  rc.top = (((wParam >> 12) & 0x7ff) - ((wParam >> 12) & 0x800)) << hi_res;
-  const int width = 6;
-  int height = ((wParam >> 24) & 0x7f) << hi_res;
-  rc.right = rc.left + width;
-  rc.bottom = rc.top + height;
+  RECT rc{};
+  bool parsedExact = false;
+  if (channel && channel->HasReceivedBody()) {
+    const wchar_t* buf = reinterpret_cast<const wchar_t*>(channel->ReceiveBuffer());
+    if (buf) {
+      boost::interprocess::wbufferstream bs(const_cast<wchar_t*>(buf),
+                                            WEASEL_IPC_BUFFER_LENGTH);
+      std::wstring line;
+      while (bs.good()) {
+        std::getline(bs, line);
+        if (!bs.good() || line == L".")
+          break;
+        if (line.rfind(L"pos=", 0) == 0) {
+          long l = 0, t = 0, r = 0, b = 0;
+          if (swscanf_s(line.c_str() + 4, L"%ld,%ld,%ld,%ld", &l, &t, &r, &b) ==
+              4) {
+            rc = {l, t, r, b};
+            parsedExact = true;
+            break;
+          }
+        }
+      }
+    }
+  }
+  if (!parsedExact) {
+    int hi_res = (wParam >> 31) & 0x01;
+    rc.left = ((wParam & 0x7ff) - (wParam & 0x800)) << hi_res;
+    rc.top = (((wParam >> 12) & 0x7ff) - ((wParam >> 12) & 0x800)) << hi_res;
+    const int width = 6;
+    int height = ((wParam >> 24) & 0x7f) << hi_res;
+    rc.right = rc.left + width;
+    rc.bottom = rc.top + height;
+  }
 
   {
     using PPTLPFPMDPI = BOOL(WINAPI*)(HWND, LPPOINT);
     PPTLPFPMDPI PhysicalToLogicalPointForPerMonitorDPI =
         (PPTLPFPMDPI)::GetProcAddress(m_hUser32Module,
                                       "PhysicalToLogicalPointForPerMonitorDPI");
-    POINT lt = {rc.left, rc.top};
-    POINT rb = {rc.right, rc.bottom};
-    PhysicalToLogicalPointForPerMonitorDPI(NULL, &lt);
-    PhysicalToLogicalPointForPerMonitorDPI(NULL, &rb);
-    rc = {lt.x, lt.y, rb.x, rb.y};
+    if (PhysicalToLogicalPointForPerMonitorDPI) {
+      POINT lt = {rc.left, rc.top};
+      POINT rb = {rc.right, rc.bottom};
+      PhysicalToLogicalPointForPerMonitorDPI(NULL, &lt);
+      PhysicalToLogicalPointForPerMonitorDPI(NULL, &rb);
+      rc = {lt.x, lt.y, rb.x, rb.y};
+    }
   }
 
   m_pRequestHandler->UpdateInputPosition(rc, lParam);
@@ -544,8 +599,19 @@ void Server::AddMenuHandler(UINT uID, CommandHandler handler) {
   m_pImpl->AddMenuHandler(uID, handler);
 }
 
+void ServerImpl::WithApiLock(std::function<void()> fn) {
+  if (!fn)
+    return;
+  std::lock_guard<std::recursive_mutex> guard(g_api_mutex);
+  fn();
+}
+
 void Server::SetTrayRefreshCallback(std::function<void()> callback) {
   m_pImpl->SetTrayRefreshCallback(callback);
+}
+
+void Server::WithApiLock(std::function<void()> fn) {
+  m_pImpl->WithApiLock(std::move(fn));
 }
 
 HWND Server::GetHWnd() {

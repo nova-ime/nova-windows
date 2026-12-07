@@ -28,6 +28,21 @@ enum ClientCapabilities {
 // 避免在 Windows Loader Lock 下释放 D3D11/D2D/DComp/WIC COM 对象引发死锁或崩溃。
 void MarkProcessTerminating();
 
+// Immutable UI frame posted from NovaServer's IPC worker threads onto
+// NovaServer's main UI thread so D2D/DComp/HWND are never touched off-thread.
+struct ServerUiSnapshot {
+  Context ctx;
+  Status status;
+  UIStyle style;
+  bool has_style = false;
+  bool has_rect = false;
+  RECT rc{0, 0, 0, 0};
+  bool show = false;
+  bool reset_pos = false;
+  bool is_notification = false;
+  size_t timeout_ms = 0;
+};
+
 class UIImpl;
 class UI {
  public:
@@ -50,8 +65,12 @@ class UI {
   // 置输入焦点位置（光标跟随时移动候选窗）但不重绘
   void UpdateInputPosition(RECT const& rc);
   bool HasInputPosition() const { return has_input_pos_; }
+  void ResetInputPosition() { has_input_pos_ = false; }
   // 更新界面显示内容
   void Update(Context const& ctx, Status const& status);
+  // Actor entry point for NovaServer's out-of-process UI renderer: copies the
+  // snapshot safely and coalesces onto the UI thread without touching D2D off-thread.
+  void PostServerSnapshot(ServerUiSnapshot snapshot);
   Context& ctx() { return ctx_; }
   Status& status() { return status_; }
   UIStyle& style() { return style_; }

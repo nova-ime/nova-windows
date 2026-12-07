@@ -94,6 +94,7 @@ class ServerImpl : public CWindowImpl<ServerImpl, CWindow, ServerWinTraits>
   void SetTrayRefreshCallback(std::function<void()> callback) {
     m_trayRefreshCallback = callback;
   }
+  void WithApiLock(std::function<void()> fn);
 
  private:
   void _Finailize();

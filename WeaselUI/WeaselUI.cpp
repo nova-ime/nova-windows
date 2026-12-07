@@ -32,6 +32,9 @@ class UIImpl {
   }
   void ShowWithTimeout(size_t millisec) { panel.ShowWithTimeout(millisec); }
   bool IsCountingDown() const { return panel.IsCountingDown(); }
+  void PostServerSnapshot(ServerUiSnapshot snapshot) {
+    panel.PostServerSnapshot(std::move(snapshot));
+  }
 };
 // ----------------------------------------------------------------------------
 BOOL UI::IsCountingDown() const {
@@ -70,6 +73,11 @@ void UI::Update(const Context& ctx, const Status& status) {
   }
   Refresh();
 }
+void UI::PostServerSnapshot(ServerUiSnapshot snapshot) {
+  if (pimpl_) {
+    pimpl_->PostServerSnapshot(std::move(snapshot));
+  }
+}
 void UI::Refresh() {
   if (pimpl_) {
     pimpl_->Refresh();
@@ -95,6 +103,7 @@ void UI::Hide() {
   }
 }
 void UI::Destroy(bool full) {
+  has_input_pos_ = false;
   if (pimpl_) {
     if (pimpl_->panel.IsWindow())
       pimpl_->panel.DestroyWindow();

@@ -4,10 +4,12 @@
 
 void WeaselTSF::_ClearCompositionDisplayAttributes(TfEditCookie ec,
                                                    _In_ ITfContext* pContext) {
+  if (!_pComposition || !pContext)
+    return;
   ITfRange* pRangeComposition = nullptr;
   ITfProperty* pDisplayAttributeProperty = nullptr;
 
-  if (FAILED(_pComposition->GetRange(&pRangeComposition))) {
+  if (FAILED(_pComposition->GetRange(&pRangeComposition)) || !pRangeComposition) {
     return;
   }
 
@@ -24,12 +26,19 @@ void WeaselTSF::_ClearCompositionDisplayAttributes(TfEditCookie ec,
 BOOL WeaselTSF::_SetCompositionDisplayAttributes(TfEditCookie ec,
                                                  _In_ ITfContext* pContext,
                                                  ITfRange* pRangeComposition) {
+  if (!pContext)
+    return FALSE;
   ITfProperty* pDisplayAttributeProperty = nullptr;
   HRESULT hr = S_OK;
+  bool ownedRange = false;
 
-  if (pRangeComposition == nullptr)
+  if (pRangeComposition == nullptr) {
+    if (!_pComposition)
+      return FALSE;
     hr = _pComposition->GetRange(&pRangeComposition);
-  if (FAILED(hr)) {
+    ownedRange = SUCCEEDED(hr) && pRangeComposition != nullptr;
+  }
+  if (FAILED(hr) || pRangeComposition == nullptr) {
     return FALSE;
   }
 
@@ -46,9 +55,8 @@ BOOL WeaselTSF::_SetCompositionDisplayAttributes(TfEditCookie ec,
     pDisplayAttributeProperty->Release();
   }
 
-  // DO NOT release range composition here
-  // it will be released in another function
-  // pRangeComposition->Release();
+  if (ownedRange)
+    pRangeComposition->Release();
   return (hr == S_OK);
 }
 

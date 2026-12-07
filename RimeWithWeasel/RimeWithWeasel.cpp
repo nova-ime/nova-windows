@@ -5,6 +5,7 @@
 #include <WeaselStyleColor.h>
 #include <WeaselUtility.h>
 
+#include <cassert>
 #include <filesystem>
 #include <map>
 #include <array>
@@ -13,6 +14,7 @@
 #include <rime_api.h>
 #include <NovaOptions.h>
 #include <NovaPlugins.h>
+#include <NovaWireCodec.h>
 
 #define TRANSPARENT_COLOR 0x00000000
 
@@ -79,6 +81,7 @@ int expand_ibus_modifier(int m) {
 RimeWithWeaselHandler::RimeWithWeaselHandler(UI* ui)
     : m_ui(ui),
       m_active_session(0),
+      m_last_session(0),
       m_disabled(true),
       m_current_dark_mode(false),
       m_global_ascii_mode(false),
@@ -86,6 +89,7 @@ RimeWithWeaselHandler::RimeWithWeaselHandler(UI* ui)
       _UpdateUICallback(NULL) {
   LOG(INFO) << "constructing RimeWithWeaselHandler";
   m_ui->InServer() = true;
+  m_sync_ui_msg = ::RegisterWindowMessageW(NOVA_SYNC_UI_MSG_NAME);
   rime_api = rime_get_api();
   assert(rime_api);
   m_pid = GetCurrentProcessId();
@@ -117,17 +121,9 @@ void _LoadAppOptions(RimeConfig* config, AppOptionsByAppName& app_options);
 
 void _RefreshTrayIcon(const RimeSessionId session_id,
                       const std::function<void()> _UpdateUICallback) {
-  // Dangerous, don't touch
-  static char app_name[256] = {0};
-  auto ret = rime_api->get_property(session_id, "client_app", app_name,
-                                    sizeof(app_name) - 1);
-  if (!ret || u8tow(app_name) == std::wstring(L"explorer.exe"))
-    boost::thread th([=]() {
-      ::Sleep(100);
-      if (_UpdateUICallback)
-        _UpdateUICallback();
-    });
-  else if (_UpdateUICallback)
+  // RequestRefresh() is already non-blocking (PostMessage to server main thread);
+  // never spawn detached boost::thread per keystroke in explorer.exe (#1822).
+  if (_UpdateUICallback)
     _UpdateUICallback();
 }
 
@@ -159,6 +155,8 @@ void RimeWithWeaselHandler::Initialize() {
   // 1.0.5.4 以前的辅助码设置换成插件 id，正在用的方案记成开（只读写注册表）。
   nova::migrate_plugins();
   m_nova_layout_key.clear();
+  m_nova_lshift_schema.clear();
+  m_nova_lshift_allowed = true;
 
   LOG(INFO) << "Initializing la rime.";
   LOG(INFO) << "calling rime_api->initialize";
@@ -204,7 +202,10 @@ void RimeWithWeaselHandler::Initialize() {
 
 void RimeWithWeaselHandler::Finalize() {
   m_active_session = 0;
+  m_last_session = 0;
   m_disabled = true;
+  m_nova_lshift_schema.clear();
+  m_nova_lshift_allowed = true;
   m_session_status_map.clear();
   LOG(INFO) << "Finalizing la rime.";
   rime_api->finalize();
@@ -254,12 +255,10 @@ DWORD RimeWithWeaselHandler::AddSession(LPWSTR buffer, EatLine eat) {
     _LoadSchemaSpecificSettings(ipc_id, schema_id);
     _LoadAppInlinePreeditSet(ipc_id, true);
     _UpdateInlinePreeditStatus(ipc_id);
-    _RefreshTrayIcon(session_id, _UpdateUICallback);
     session_status.status = status;
     session_status.__synced = false;
     rime_api->free_status(&status);
   }
-  m_ui->style() = session_status.style;
   // show session's welcome message :-) if any
   if (eat) {
     _Respond(ipc_id, eat);
@@ -267,39 +266,38 @@ DWORD RimeWithWeaselHandler::AddSession(LPWSTR buffer, EatLine eat) {
   add_session = true;
   _UpdateUI(ipc_id);
   add_session = false;
-  m_active_session = ipc_id;
+  _SetActiveSession(ipc_id);
   return ipc_id;
 }
 
 DWORD RimeWithWeaselHandler::RemoveSession(WeaselSessionId ipc_id) {
-  if (m_ui)
-    m_ui->Hide();
+  _HideServerUI(true);
   if (m_disabled)
     return 0;
   DLOG(INFO) << "Remove session: session_id = " << to_session_id(ipc_id);
   // TODO: force committing? otherwise current composition would be lost
   rime_api->destroy_session(to_session_id(ipc_id));
   m_session_status_map.erase(ipc_id);
-  m_active_session = 0;
+  if (m_active_session == ipc_id)
+    m_active_session = 0;
+  if (m_last_session == ipc_id)
+    m_last_session = 0;
   return 0;
 }
 
 void RimeWithWeaselHandler::UpdateColorTheme(BOOL darkMode) {
   RimeConfig config = {NULL};
   if (rime_api->config_open("weasel", &config)) {
-    if (m_ui) {
-      _UpdateUIStyle(&config, m_ui, true);
-      m_current_dark_mode = darkMode;
-      if (darkMode) {
-        const int BUF_SIZE = 255;
-        char buffer[BUF_SIZE + 1] = {0};
-        if (rime_api->config_get_string(&config, "style/color_scheme_dark",
-                                        buffer, BUF_SIZE)) {
-          std::string color_name(buffer);
-          _UpdateUIStyleColor(&config, m_ui->style(), color_name);
-        }
+    LoadWeaselUIStyle(&config, m_base_style, true);
+    m_current_dark_mode = darkMode;
+    if (darkMode) {
+      const int BUF_SIZE = 255;
+      char buffer[BUF_SIZE + 1] = {0};
+      if (rime_api->config_get_string(&config, "style/color_scheme_dark",
+                                      buffer, BUF_SIZE)) {
+        std::string color_name(buffer);
+        _UpdateUIStyleColor(&config, m_base_style, color_name);
       }
-      m_base_style = m_ui->style();
     }
     rime_api->config_close(&config);
   }
@@ -315,7 +313,11 @@ void RimeWithWeaselHandler::UpdateColorTheme(BOOL darkMode) {
       rime_api->free_status(&status);
     }
   }
-  m_ui->style() = get_session_status(m_active_session).style;
+  if (m_active_session && m_session_status_map.count(m_active_session)) {
+    const auto& active = m_session_status_map[m_active_session];
+    if (active.oop_ui && active.oop_visible)
+      _UpdateUI(m_active_session);
+  }
 }
 
 BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
@@ -325,6 +327,13 @@ BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
              << ", mask = " << keyEvent.mask << ", ipc_id = " << ipc_id;
   if (m_disabled)
     return FALSE;
+  // KeyEvent(0, 0) is a pure state-sync pull (e.g. after out-of-process panel
+  // click/commit or focus restore): return pending commit + status without
+  // feeding a synthetic zero key into librime or disturbing panel state.
+  if (keyEvent.keycode == 0 && keyEvent.mask == 0) {
+    _Respond(ipc_id, eat);
+    return FALSE;
+  }
   RimeSessionId session_id = to_session_id(ipc_id);
   if (m_nova_dirty.exchange(false)) {
     for (const auto& pair : m_session_status_map)
@@ -335,7 +344,7 @@ BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
   if (_NovaLeftShift(keyEvent, session_id)) {
     _Respond(ipc_id, eat);
     _UpdateUI(ipc_id);
-    m_active_session = ipc_id;
+    _SetActiveSession(ipc_id);
     return TRUE;
   }
   Bool handled = rime_api->process_key(session_id, keyEvent.keycode,
@@ -356,7 +365,7 @@ BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
   }
   _Respond(ipc_id, eat);
   _UpdateUI(ipc_id);
-  m_active_session = ipc_id;
+  _SetActiveSession(ipc_id);
   return (BOOL)handled;
 }
 
@@ -376,7 +385,8 @@ bool RimeWithWeaselHandler::_NovaLeftShift(const KeyEvent& keyEvent,
                                            RimeSessionId session_id) {
   const bool release = (keyEvent.mask & ibus::Modifier::RELEASE_MASK) != 0;
   if (keyEvent.keycode != ibus::Keycode::Shift_L) {
-    if (m_nova_lshift_time)
+    // Ignore key-up of a previously pressed letter rolling over onto Shift (#1628).
+    if (!release && m_nova_lshift_time)
       m_nova_lshift_used = true;
     return false;
   }
@@ -386,6 +396,46 @@ bool RimeWithWeaselHandler::_NovaLeftShift(const KeyEvent& keyEvent,
     if (!_NovaQuanpinComposing(session_id) ||
         rime_api->get_option(session_id, "_chord_typing"))
       return false;
+    // 与 macOS 对齐：尊重当前方案的 ascii_composer/switch_key/Shift_L 配置（按 schema 缓存，不每次按键重开配置）。
+    {
+      char cur_schema[128] = {0};
+      std::string schema_id =
+          rime_api->get_current_schema(session_id, cur_schema, sizeof(cur_schema)) && cur_schema[0]
+              ? std::string(cur_schema)
+              : std::string("nova");
+      if (schema_id != m_nova_lshift_schema) {
+        bool has_shift_action = false;
+        std::string shift_action;
+        RimeConfig cfg = {0};
+        char buf[64] = {0};
+        if (rime_api->schema_open(schema_id.c_str(), &cfg)) {
+          const bool got = rime_api->config_get_string(
+              &cfg, "ascii_composer/switch_key/Shift_L", buf, sizeof(buf) - 1);
+          buf[sizeof(buf) - 1] = '\0';
+          if (got) {
+            has_shift_action = true;
+            shift_action = buf;
+          }
+          rime_api->config_close(&cfg);
+        }
+        if (!has_shift_action && rime_api->config_open("default", &cfg)) {
+          buf[0] = '\0';
+          const bool got = rime_api->config_get_string(
+              &cfg, "ascii_composer/switch_key/Shift_L", buf, sizeof(buf) - 1);
+          buf[sizeof(buf) - 1] = '\0';
+          if (got) {
+            has_shift_action = true;
+            shift_action = buf;
+          }
+          rime_api->config_close(&cfg);
+        }
+        m_nova_lshift_schema = schema_id;
+        m_nova_lshift_allowed =
+            !has_shift_action || shift_action == "commit_code" || shift_action == "inline_ascii";
+      }
+      if (!m_nova_lshift_allowed)
+        return false;
+    }
     m_nova_lshift_time = GetTickCount64();
     m_nova_lshift_used = false;
     return true;
@@ -421,16 +471,23 @@ void RimeWithWeaselHandler::CommitComposition(WeaselSessionId ipc_id) {
     return;
   rime_api->commit_composition(to_session_id(ipc_id));
   _UpdateUI(ipc_id);
-  m_active_session = ipc_id;
+  _SetActiveSession(ipc_id);
 }
 
 void RimeWithWeaselHandler::ClearComposition(WeaselSessionId ipc_id) {
   DLOG(INFO) << "Clear composition: ipc_id = " << ipc_id;
   if (m_disabled)
     return;
+  if (m_session_status_map.count(ipc_id)) {
+    auto& st = m_session_status_map[ipc_id];
+    st.oop_positioned = false;
+    st.oop_visible = false;
+    st.oop_has_pending_snapshot = false;
+    st.oop_pending_commit.clear();
+  }
   rime_api->clear_composition(to_session_id(ipc_id));
   _UpdateUI(ipc_id);
-  m_active_session = ipc_id;
+  _SetActiveSession(ipc_id);
 }
 
 void RimeWithWeaselHandler::SelectCandidateOnCurrentPage(
@@ -520,18 +577,41 @@ void RimeWithWeaselHandler::FocusIn(DWORD client_caps, WeaselSessionId ipc_id) {
   if (m_disabled)
     return;
   _UpdateUI(ipc_id);
-  m_active_session = ipc_id;
+  _SetActiveSession(ipc_id);
 }
 
 void RimeWithWeaselHandler::FocusOut(DWORD param, WeaselSessionId ipc_id) {
   DLOG(INFO) << "Focus out: ipc_id = " << ipc_id;
   m_nova_lshift_time = 0;
   m_nova_lshift_used = false;
-  if (m_ui)
-    m_ui->Hide();
-  m_active_session = 0;
-  if (!m_disabled && RIME_API_AVAILABLE(rime_api, cleanup_stale_sessions))
-    rime_api->cleanup_stale_sessions();
+  if (m_session_status_map.count(ipc_id)) {
+    auto& st = m_session_status_map[ipc_id];
+    st.oop_positioned = false;
+    st.oop_visible = false;
+    st.oop_has_pending_snapshot = false;
+  }
+  _HideServerUI(true);
+  if (m_active_session == ipc_id)
+    m_active_session = 0;
+  if (!m_disabled) {
+    RimeSessionId sid = to_session_id(ipc_id);
+    if (rime_api->find_session(sid))
+      rime_api->set_property(sid, "nova_lm_reset", "1");
+    if (RIME_API_AVAILABLE(rime_api, cleanup_stale_sessions))
+      rime_api->cleanup_stale_sessions();
+  }
+}
+
+void RimeWithWeaselHandler::SetSurroundingText(std::wstring const& text,
+                                               WeaselSessionId ipc_id) {
+  if (m_disabled || text.empty())
+    return;
+  RimeSessionId session_id = to_session_id(ipc_id);
+  if (!rime_api->find_session(session_id))
+    return;
+  std::string u8 = wtou8(text);
+  if (!u8.empty())
+    rime_api->set_property(session_id, "nova_lm_surrounding", u8.c_str());
 }
 
 void RimeWithWeaselHandler::UpdateInputPosition(RECT const& rc,
@@ -539,13 +619,33 @@ void RimeWithWeaselHandler::UpdateInputPosition(RECT const& rc,
   DLOG(INFO) << "Update input position: (" << rc.left << ", " << rc.top
              << "), ipc_id = " << ipc_id
              << ", m_active_session = " << m_active_session;
-  if (m_ui)
-    m_ui->UpdateInputPosition(rc);
   if (m_disabled)
     return;
+  auto it = m_session_status_map.find(ipc_id);
+  if (it != m_session_status_map.end() && it->second.oop_ui) {
+    SessionStatus& st = it->second;
+    st.oop_positioned = true;
+    st.oop_rc = rc;
+    _SetActiveSession(ipc_id);
+    if (st.oop_has_pending_snapshot && m_ui) {
+      ServerUiSnapshot snap = std::move(st.oop_pending_snapshot);
+      st.oop_has_pending_snapshot = false;
+      snap.has_rect = true;
+      snap.rc = rc;
+      snap.show = true;
+      snap.reset_pos = true;
+      st.oop_visible = true;
+      m_ui->PostServerSnapshot(std::move(snap));
+    } else if (st.oop_visible && m_ui) {
+      m_ui->UpdateInputPosition(rc);
+    }
+    return;
+  }
+  if (m_ui)
+    m_ui->UpdateInputPosition(rc);
   if (m_active_session != ipc_id) {
     _UpdateUI(ipc_id);
-    m_active_session = ipc_id;
+    _SetActiveSession(ipc_id);
   }
 }
 
@@ -589,6 +689,8 @@ void RimeWithWeaselHandler::OnNotify(void* context_object,
 void RimeWithWeaselHandler::_ReadClientInfo(WeaselSessionId ipc_id,
                                             LPWSTR buffer) {
   std::string app_name;
+  bool oop_ui = false;
+  HWND notify_hwnd = nullptr;
   // parse request text
   wbufferstream bs(buffer, WEASEL_IPC_BUFFER_LENGTH);
   std::wstring line;
@@ -600,13 +702,26 @@ void RimeWithWeaselHandler::_ReadClientInfo(WeaselSessionId ipc_id,
     if (line == L".")
       break;
     const std::wstring kClientAppKey = L"session.client_app=";
+    const std::wstring kOopUiKey = L"session.oop_ui=";
+    const std::wstring kNotifyHwndKey = L"session.notify_hwnd=";
     if (starts_with(line, kClientAppKey)) {
       std::wstring lwr = line;
       to_lower(lwr);
       app_name = wtou8(lwr.substr(kClientAppKey.length()));
+    } else if (starts_with(line, kOopUiKey)) {
+      oop_ui = (line.substr(kOopUiKey.length()) == L"1");
+    } else if (starts_with(line, kNotifyHwndKey)) {
+      unsigned long long raw =
+          _wcstoui64(line.substr(kNotifyHwndKey.length()).c_str(), nullptr, 10);
+      notify_hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(raw));
     }
   }
   SessionStatus& session_status = get_session_status(ipc_id);
+  session_status.oop_ui = oop_ui;
+  session_status.notify_hwnd = notify_hwnd;
+  session_status.oop_positioned = false;
+  session_status.oop_visible = false;
+  session_status.oop_has_pending_snapshot = false;
   RimeSessionId session_id = session_status.session_id;
   // set app specific options
   if (!app_name.empty()) {
@@ -664,6 +779,10 @@ void RimeWithWeaselHandler::EndMaintenance() {
     Initialize();
     _UpdateUI(0);
   }
+  m_active_session = 0;
+  m_last_session = 0;
+  m_nova_lshift_schema.clear();
+  m_nova_lshift_allowed = true;
   m_session_status_map.clear();
 }
 
@@ -695,10 +814,16 @@ void RimeWithWeaselHandler::_ApplyNovaOptions(RimeSessionId session_id) {
                          m_nova_keymap_dirs.c_str());
   rime_api->set_property(session_id, "nova_algebra_dirs",
                          m_nova_algebra_dirs.c_str());
+  rime_api->set_property(session_id, "nova_punct_dirs",
+                         m_nova_punct_dirs.c_str());
   rime_api->set_property(session_id, "nova_lm_model", m_nova_lm_model.c_str());
   rime_api->set_property(session_id, "nova_lm_tau", m_nova_lm_tau.c_str());
   rime_api->set_property(session_id, "nova_lm_repick_tau",
                          m_nova_lm_repick_tau.c_str());
+  rime_api->set_property(session_id, "nova_lm_reranker",
+                         m_nova_lm_reranker.c_str());
+  rime_api->set_property(session_id, "nova_lm_reranker_weight",
+                         m_nova_lm_reranker_weight.c_str());
   rime_api->set_property(session_id, "nova_overview_mode",
                          wtou8(nova::overview_mode()).c_str());
   rime_api->set_property(session_id, "nova_plugins_gen",
@@ -746,9 +871,12 @@ void RimeWithWeaselHandler::_NovaResolveLayout() {
   m_nova_phrases_dirs.clear();
   m_nova_keymap_dirs.clear();
   m_nova_algebra_dirs.clear();
+  m_nova_punct_dirs.clear();
   m_nova_lm_model.clear();
   m_nova_lm_tau.clear();
   m_nova_lm_repick_tau.clear();
+  m_nova_lm_reranker.clear();
+  m_nova_lm_reranker_weight.clear();
   m_nova_layout = wtou8(stored);
 
   const auto builtin = WeaselSharedDataPath() / L"plugins";
@@ -788,7 +916,11 @@ void RimeWithWeaselHandler::_NovaResolveLayout() {
       if (!m_nova_algebra_dirs.empty())
         m_nova_algebra_dirs += '\n';
       m_nova_algebra_dirs += NovaLuaPath(p.dir);
-    } else if (p.type == "model" && m_nova_lm_model.empty()) {
+    } else if (p.type == "punct") {
+      if (!m_nova_punct_dirs.empty())
+        m_nova_punct_dirs += '\n';
+      m_nova_punct_dirs += NovaLuaPath(p.dir);
+    } else if (p.type == "model") {
       std::string dir_path = NovaLuaPath(p.dir);
       while (dir_path.size() > 1 &&
              (dir_path.back() == '\\' || dir_path.back() == '/') &&
@@ -797,9 +929,16 @@ void RimeWithWeaselHandler::_NovaResolveLayout() {
         dir_path.pop_back();
       }
       if (!dir_path.empty()) {
-        m_nova_lm_model = dir_path + "model.gguf";
-        m_nova_lm_tau = p.model_tau;
-        m_nova_lm_repick_tau = p.model_repick_tau;
+        if (p.model_role == "reranker") {
+          if (m_nova_lm_reranker.empty()) {
+            m_nova_lm_reranker = dir_path + "model.gguf";
+            m_nova_lm_reranker_weight = p.model_reranker_weight;
+          }
+        } else if (m_nova_lm_model.empty()) {
+          m_nova_lm_model = dir_path + "model.gguf";
+          m_nova_lm_tau = p.model_tau;
+          m_nova_lm_repick_tau = p.model_repick_tau;
+        }
       }
     }
   }
@@ -847,31 +986,179 @@ void RimeWithWeaselHandler::_NovaRefreshInline() {
     _UpdateInlinePreeditStatus(pair.first);
     pair.second.__synced = false;
   }
-  if (m_ui && m_session_status_map.count(m_active_session))
-    m_ui->style() = get_session_status(m_active_session).style;
 }
 
 void RimeWithWeaselHandler::SetOption(WeaselSessionId ipc_id,
                                       const std::string& opt,
                                       bool val) {
+  WeaselSessionId target_id = ipc_id;
+  if (!target_id) {
+    WeaselSessionId candidate =
+        m_active_session ? m_active_session : m_last_session;
+    auto it = m_session_status_map.find(candidate);
+    if (candidate && it != m_session_status_map.end() && it->second.session_id)
+      target_id = candidate;
+  }
   // from no-session client, not actual typing session
   if (!ipc_id) {
     if (m_global_ascii_mode && opt == "ascii_mode") {
       for (auto& pair : m_session_status_map)
-        rime_api->set_option(to_session_id(pair.first), "ascii_mode", val);
-    } else {
-      rime_api->set_option(to_session_id(m_active_session), opt.c_str(), val);
+        if (pair.first && pair.second.session_id)
+          rime_api->set_option(pair.second.session_id, "ascii_mode", val);
+    } else if (target_id) {
+      rime_api->set_option(to_session_id(target_id), opt.c_str(), val);
     }
   } else {
-    rime_api->set_option(to_session_id(ipc_id), opt.c_str(), val);
+    auto it = m_session_status_map.find(ipc_id);
+    if (it != m_session_status_map.end() && it->second.session_id)
+      rime_api->set_option(it->second.session_id, opt.c_str(), val);
   }
   // refresh UI (and tray icon) so the option change takes effect immediately,
-  // e.g. when toggling ascii_mode from the TSF language bar
-  _UpdateUI(ipc_id ? ipc_id : m_active_session);
+  // e.g. when toggling ascii_mode from the TSF language bar or tray menu
+  _UpdateUI(target_id);
 }
 
 void RimeWithWeaselHandler::OnUpdateUI(std::function<void()> const& cb) {
   _UpdateUICallback = cb;
+}
+
+void RimeWithWeaselHandler::OnTrayStateChanged(
+    std::function<void(const weasel::UIStyle&, const weasel::Status&)> const&
+        cb) {
+  _TrayStateCallback = cb;
+}
+
+void RimeWithWeaselHandler::_NotifyTray(const UIStyle& style,
+                                        const Status& status) {
+  if (_TrayStateCallback)
+    _TrayStateCallback(style, status);
+  else if (_UpdateUICallback)
+    _UpdateUICallback();
+}
+
+void RimeWithWeaselHandler::_HideServerUI(bool reset_pos) {
+  if (!m_ui)
+    return;
+  ServerUiSnapshot snap;
+  snap.show = false;
+  snap.reset_pos = reset_pos;
+  m_ui->PostServerSnapshot(std::move(snap));
+}
+
+void RimeWithWeaselHandler::_NotifyOopClient(
+    const SessionStatus& session_status) {
+  if (!m_sync_ui_msg || !session_status.oop_ui || !session_status.notify_hwnd)
+    return;
+  if (::IsWindow(session_status.notify_hwnd)) {
+    ::PostMessageW(session_status.notify_hwnd, m_sync_ui_msg, 0, 0);
+  }
+}
+
+void RimeWithWeaselHandler::_FinishServerUIAction(WeaselSessionId ipc_id) {
+  auto it = m_session_status_map.find(ipc_id);
+  if (it == m_session_status_map.end() || !it->second.oop_ui)
+    return;
+  SessionStatus& st = it->second;
+  const RimeSessionId session = st.session_id;
+  RIME_STRUCT(RimeCommit, commit);
+  if (rime_api->get_commit(session, &commit)) {
+    if (commit.text)
+      st.oop_pending_commit += commit.text;
+    rime_api->free_commit(&commit);
+  }
+  bool still_composing = false;
+  RIME_STRUCT(RimeStatus, status);
+  if (rime_api->get_status(session, &status)) {
+    still_composing = !!status.is_composing;
+    rime_api->free_status(&status);
+  }
+  _UpdateUI(ipc_id);
+  if (!st.oop_pending_commit.empty() || !still_composing ||
+      st.style.inline_preedit) {
+    _NotifyOopClient(st);
+  }
+}
+
+void RimeWithWeaselHandler::HandleServerNovaAction(int kind, int value) {
+  if (m_disabled || !m_active_session)
+    return;
+  auto it = m_session_status_map.find(m_active_session);
+  if (it == m_session_status_map.end() || !it->second.oop_ui ||
+      !it->second.session_id)
+    return;
+  const RimeSessionId session = it->second.session_id;
+  constexpr int kKeyPageUp = 0xff55, kKeyPageDown = 0xff56, kKeyF20 = 0xffd1;
+  switch (kind) {
+    case NOVA_ACT_SELECT:
+      rime_api->select_candidate_on_current_page(session, (size_t)value);
+      break;
+    case NOVA_ACT_PIN:
+      rime_api->process_key(session, 0x30 + value, 0);
+      break;
+    case NOVA_ACT_CURSOR:
+      rime_api->set_property(session, "nova_cursor",
+                             std::to_string(value).c_str());
+      rime_api->process_key(session, kKeyF20, 0);
+      break;
+    case NOVA_ACT_PAGE:
+      rime_api->process_key(session, value ? kKeyPageUp : kKeyPageDown, 0);
+      break;
+    case NOVA_ACT_LETTER:
+      rime_api->set_property(session, "nova_qp_click",
+                             std::to_string(value).c_str());
+      rime_api->process_key(session, kKeyF20, 0);
+      break;
+    case NOVA_ACT_IDLE:
+      rime_api->set_property(session, "nova_idle_fired", "1");
+      rime_api->process_key(session, kKeyF20, 0);
+      break;
+    default:
+      return;
+  }
+  _FinishServerUIAction(m_active_session);
+}
+
+void RimeWithWeaselHandler::HandleServerUICallback(size_t* const sel,
+                                                   size_t* const hov,
+                                                   bool* const next,
+                                                   bool* const scroll_next) {
+  if (m_disabled || !m_active_session)
+    return;
+  auto it = m_session_status_map.find(m_active_session);
+  if (it == m_session_status_map.end() || !it->second.oop_ui ||
+      !it->second.session_id)
+    return;
+  const SessionStatus& st = it->second;
+  const RimeSessionId session = st.session_id;
+  if (sel) {
+    rime_api->select_candidate_on_current_page(session, *sel);
+  } else if (hov) {
+    rime_api->highlight_candidate_on_current_page(session, *hov);
+  } else if (scroll_next) {
+    if (st.style.paging_on_scroll) {
+      rime_api->change_page(session, !(*scroll_next));
+    } else {
+      RIME_STRUCT(RimeContext, ctx);
+      if (rime_api->get_context(session, &ctx)) {
+        const int cur = ctx.menu.highlighted_candidate_index;
+        const int cnt = ctx.menu.num_candidates;
+        rime_api->free_context(&ctx);
+        const bool is_reposition = m_ui ? m_ui->GetIsReposition() : false;
+        int offset = (*scroll_next ? 1 : -1) * (is_reposition ? -1 : 1);
+        int idx = cur + offset;
+        if (idx >= 0 && idx < cnt) {
+          rime_api->highlight_candidate_on_current_page(session, (size_t)idx);
+        } else {
+          rime_api->process_key(session, (idx < 0) ? ibus::Up : ibus::Down, 0);
+        }
+      }
+    }
+  } else if (next) {
+    rime_api->change_page(session, !(*next));
+  } else {
+    return;
+  }
+  _FinishServerUIAction(m_active_session);
 }
 
 bool RimeWithWeaselHandler::_IsDeployerRunning() {
@@ -888,7 +1175,7 @@ void RimeWithWeaselHandler::_UpdateUI(WeaselSessionId ipc_id) {
   if (!m_ui)
     return;
 
-  Status& weasel_status = m_ui->status();
+  Status weasel_status;
   Context weasel_context;
 
   RimeSessionId session_id = to_session_id(ipc_id);
@@ -904,12 +1191,46 @@ void RimeWithWeaselHandler::_UpdateUI(WeaselSessionId ipc_id) {
   else
     session_status.style.client_caps &= ~INLINE_PREEDIT_CAPABLE;
 
-  if (!_ShowMessage(weasel_context, weasel_status)) {
-    m_ui->Hide();
-    m_ui->Update(weasel_context, weasel_status);
+  const bool show_msg =
+      !(session_status.oop_ui && weasel_status.composing) &&
+      _ShowMessage(weasel_context, weasel_status, session_status.style);
+  if (!show_msg) {
+    if (session_status.oop_ui) {
+      if (weasel_status.composing) {
+        _GetContext(weasel_context, session_id);
+        ServerUiSnapshot snap;
+        snap.ctx = std::move(weasel_context);
+        snap.status = weasel_status;
+        snap.style = session_status.style;
+        snap.has_style = true;
+        snap.show = true;
+        if (session_status.oop_positioned) {
+          snap.has_rect = true;
+          snap.rc = session_status.oop_rc;
+          session_status.oop_visible = true;
+          session_status.oop_has_pending_snapshot = false;
+          m_ui->PostServerSnapshot(std::move(snap));
+        } else {
+          // Wait ~0.2ms for WeaselTSF's UpdateInputPosition(rc) so frame 1
+          // renders at the exact new caret with zero flash (#2001).
+          session_status.oop_pending_snapshot = std::move(snap);
+          session_status.oop_has_pending_snapshot = true;
+        }
+      } else {
+        session_status.oop_positioned = false;
+        session_status.oop_visible = false;
+        session_status.oop_has_pending_snapshot = false;
+        _HideServerUI(true);
+      }
+    } else {
+      // AppContainer / UWP in-process client: never mutate or resize the hidden
+      // server panel from pipe worker threads (#1852, #1906, #1963).
+      if (m_ui->IsShown() && !m_ui->IsCountingDown())
+        _HideServerUI(true);
+    }
   }
 
-  _RefreshTrayIcon(session_id, _UpdateUICallback);
+  _NotifyTray(session_status.style, weasel_status);
 
   {
     std::lock_guard<std::mutex> lock(m_notifier_mutex);
@@ -929,10 +1250,9 @@ void RimeWithWeaselHandler::_LoadSchemaSpecificSettings(
   if (!rime_api->schema_open(schema_id.c_str(), &config))
     return;
   _UpdateShowNotifications(&config);
-  m_ui->style() = m_base_style;
-  _UpdateUIStyle(&config, m_ui, false);
   SessionStatus& session_status = get_session_status(ipc_id);
-  session_status.style = m_ui->style();
+  session_status.style = m_base_style;
+  LoadWeaselUIStyle(&config, session_status.style, false);
   UIStyle& style = session_status.style;
   // load schema color style config
   const int BUF_SIZE = 255;
@@ -989,10 +1309,12 @@ void RimeWithWeaselHandler::_LoadAppInlinePreeditSet(WeaselSessionId ipc_id,
                                                      bool ignore_app_name) {
   SessionStatus& session_status = get_session_status(ipc_id);
   RimeSessionId session_id = session_status.session_id;
-  static char _app_name[50];
-  rime_api->get_property(session_id, "client_app", _app_name,
-                         sizeof(_app_name) - 1);
-  std::string app_name(_app_name);
+  char _app_name[256] = {0};
+  std::string app_name;
+  if (rime_api->get_property(session_id, "client_app", _app_name,
+                             sizeof(_app_name) - 1)) {
+    app_name = _app_name;
+  }
   if (!ignore_app_name && m_last_app_name == app_name)
     return;
   m_last_app_name = app_name;
@@ -1030,13 +1352,18 @@ void RimeWithWeaselHandler::_LoadAppInlinePreeditSet(WeaselSessionId ipc_id,
       }
       rime_api->free_status(&status);
     }
+    _NovaInlineOverride(session_status.style);
+  } else if (session_status.style.inline_preedit &&
+             nova::inline_candidate() == 1) {
+    session_status.style.preedit_type = UIStyle::PREVIEW;
   }
-  _NovaInlineOverride(session_status.style);
   if (session_status.style.inline_preedit != inline_preedit)
     _UpdateInlinePreeditStatus(ipc_id);
 }
 
-bool RimeWithWeaselHandler::_ShowMessage(Context& ctx, Status& status) {
+bool RimeWithWeaselHandler::_ShowMessage(Context& ctx,
+                                         Status& status,
+                                         const UIStyle& style) {
   std::lock_guard<std::mutex> lock(m_notifier_mutex);
   if (m_message_type.empty() || m_message_value.empty())
     return m_ui->IsCountingDown();
@@ -1088,12 +1415,15 @@ bool RimeWithWeaselHandler::_ShowMessage(Context& ctx, Status& status) {
   if ((!add_session && (foption != m_show_notifications.end() ||
                         falways != m_show_notifications.end())) ||
       m_message_type == "deploy") {
-    m_ui->Update(ctx, status);
-    // For icon-only notifications, status/context may be unchanged and Update()
-    // can early-return; force a refresh before showing timeout tip.
-    m_ui->Refresh();
-    if (m_show_notifications_time)
-      m_ui->ShowWithTimeout(m_show_notifications_time);
+    ServerUiSnapshot snap;
+    snap.ctx = ctx;
+    snap.status = status;
+    snap.style = style;
+    snap.has_style = true;
+    snap.show = true;
+    snap.is_notification = true;
+    snap.timeout_ms = m_show_notifications_time;
+    m_ui->PostServerSnapshot(std::move(snap));
     return true;
   } else {
     return m_ui->IsCountingDown();
@@ -1102,9 +1432,18 @@ bool RimeWithWeaselHandler::_ShowMessage(Context& ctx, Status& status) {
 inline std::string _GetLabelText(const std::vector<Text>& labels,
                                  int id,
                                  const wchar_t* format) {
-  wchar_t buffer[128];
-  swprintf_s<128>(buffer, format, labels.at(id).str.c_str());
-  return wtou8(std::wstring(buffer));
+  if (id < 0 || static_cast<size_t>(id) >= labels.size())
+    return {};
+  const std::wstring& lbl = labels[id].str;
+  if (!format || !*format)
+    return wtou8(lbl);
+  std::wstring fmt(format);
+  const size_t pos = fmt.find(L"%s");
+  if (pos != std::wstring::npos) {
+    fmt.replace(pos, 2, lbl);
+    return wtou8(fmt);
+  }
+  return wtou8(lbl);
 }
 
 bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
@@ -1116,7 +1455,13 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
   SessionStatus& session_status = get_session_status(ipc_id);
   RimeSessionId session_id = session_status.session_id;
   std::string commit_text;
-  commit_text.swap(m_nova_pending_commit);
+  if (!session_status.oop_pending_commit.empty()) {
+    commit_text.swap(session_status.oop_pending_commit);
+  }
+  if (!m_nova_pending_commit.empty()) {
+    commit_text += m_nova_pending_commit;
+    m_nova_pending_commit.clear();
+  }
   RIME_STRUCT(RimeCommit, commit);
   if (rime_api->get_commit(session_id, &commit)) {
     commit_text += commit.text;
@@ -1259,15 +1604,11 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
       }
     }
     if (has_candidates) {
-      std::wstringstream ss;
-      boost::archive::text_woarchive oa(ss);
-
-      oa << cinfo;
-
-      auto s = ss.str();
-      body.append(L"ctx.cand=").append(std::move(s)).append(L"\n");
+      body.append(L"ctx.cand=")
+          .append(nova_wire::EncodeCandidateInfo(cinfo))
+          .append(L"\n");
     }
-    if (is_composing) {
+    if (is_composing && !session_status.oop_ui) {
       NovaData nova;
       if (FillNovaData(session_id, nova)) {
         body.append(L"ctx.nova.input=")
@@ -1314,12 +1655,10 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
 
   // style
   if (!session_status.__synced) {
-    std::wstringstream ss;
-    boost::archive::text_woarchive oa(ss);
-    oa << session_status.style;
-
     actions.push_back("style");
-    body.append(L"style=").append(ss.str()).append(L"\n");
+    body.append(L"style=")
+        .append(nova_wire::EncodeUIStyle(session_status.style))
+        .append(L"\n");
     session_status.__synced = true;
   }
 
@@ -1860,13 +2199,19 @@ void RimeWithWeaselHandler::_GetStatus(Status& stat,
           // in case of inline_preedit set in schema
           _UpdateInlinePreeditStatus(ipc_id);
         // refresh icon after schema changed
-        _RefreshTrayIcon(session_id, _UpdateUICallback);
-        m_ui->style() = session_status.style;
+        _NotifyTray(session_status.style, stat);
         if (m_show_notifications.find("schema") != m_show_notifications.end() &&
             m_show_notifications_time > 0) {
-          ctx.aux.str = stat.schema_name;
-          m_ui->Update(ctx, stat);
-          m_ui->ShowWithTimeout(m_show_notifications_time);
+          ServerUiSnapshot snap;
+          snap.ctx = ctx;
+          snap.ctx.aux.str = stat.schema_name;
+          snap.status = stat;
+          snap.style = session_status.style;
+          snap.has_style = true;
+          snap.show = true;
+          snap.is_notification = true;
+          snap.timeout_ms = m_show_notifications_time;
+          m_ui->PostServerSnapshot(std::move(snap));
         }
       }
     }
@@ -1894,6 +2239,12 @@ void RimeWithWeaselHandler::_GetContext(Context& weasel_context,
     if (ctx.menu.num_candidates) {
       CandidateInfo& cinfo(weasel_context.cinfo);
       _GetCandidateInfo(cinfo, ctx);
+      for (auto& cand : cinfo.candies)
+        cand.str = unescape_string(cand.str);
+      for (auto& label : cinfo.labels)
+        label.str = unescape_string(label.str);
+      for (auto& comment : cinfo.comments)
+        comment.str = unescape_string(comment.str);
     }
     if (ctx.composition.length > 0)
       FillNovaData(session_id, weasel_context.nova);

@@ -2,6 +2,7 @@
 #include "WeaselClientImpl.h"
 #include <StringAlgorithm.hpp>
 #include <NovaDiagLog.h>
+#include <NovaLoaderLock.h>
 
 using namespace weasel;
 
@@ -11,6 +12,8 @@ ClientImpl::ClientImpl()
 }
 
 ClientImpl::~ClientImpl() {
+  if (nova_win::IsLoaderLockHeld())
+    return;
   if (channel.Connected())
     Disconnect();
 }
@@ -56,9 +59,36 @@ void ClientImpl::ShutdownServer() {
   _SendMessage(WEASEL_IPC_SHUTDOWN_SERVER, 0, 0);
 }
 
+void ClientImpl::StageSurroundingText(std::wstring const& text) {
+  pending_surrounding_ = text;
+}
+
 bool ClientImpl::ProcessKeyEvent(KeyEvent const& keyEvent) {
-  if (!_Active())
+  if (!_Active()) {
+    pending_surrounding_.clear();
     return false;
+  }
+
+  if (!pending_surrounding_.empty() &&
+      !(keyEvent.keycode == 0 && keyEvent.mask == 0)) {
+    std::wstring sanitized;
+    sanitized.reserve(pending_surrounding_.size());
+    for (size_t i = 0; i < pending_surrounding_.size(); ++i) {
+      wchar_t c = pending_surrounding_[i];
+      if (i == 0 && c == L'\x1e') {
+        sanitized.push_back(c);
+      } else if (c == L'\r' || c == L'\n' || c == L'\t' || c == 0xFFFC ||
+                 c < 0x20) {
+        sanitized.push_back(L' ');
+      } else {
+        sanitized.push_back(c);
+      }
+    }
+    pending_surrounding_.clear();
+    channel << L"action=key\n";
+    channel << L"surrounding=" << sanitized << L"\n";
+    channel << L".\n";
+  }
 
   LRESULT ret =
       _SendMessage(WEASEL_IPC_PROCESS_KEY_EVENT, keyEvent, session_id);
@@ -136,6 +166,12 @@ void ClientImpl::UpdateInputPosition(RECT const& rc) {
   int height = max(0, min(127, (rc.bottom - rc.top) >> hi_res));
   DWORD compressed_rect = ((hi_res & 0x01) << 31) | ((height & 0x7f) << 24) |
                           ((top & 0xfff) << 12) | (left & 0xfff);
+  // Also transmit exact 32-bit coordinates in the message body so dual-4K and
+  // negative multi-monitor coordinates never clip at 12-bit bounds (#1764).
+  channel << L"action=pos\n";
+  channel << L"pos=" << rc.left << L"," << rc.top << L"," << rc.right << L","
+          << rc.bottom << L"\n";
+  channel << L".\n";
   _SendMessage(WEASEL_IPC_UPDATE_INPUT_POS, compressed_rect, session_id);
 }
 
@@ -192,10 +228,21 @@ bool ClientImpl::GetResponseData(ResponseHandler const& handler) {
   return channel.HandleResponseData(handler);
 }
 
+void ClientImpl::SetOutOfProcessUI(bool oop, HWND notifyHwnd) {
+  oop_ui = oop;
+  notify_hwnd = notifyHwnd;
+}
+
 bool ClientImpl::_WriteClientInfo() {
   channel << L"action=session\n";
   channel << L"session.client_app=" << app_name.c_str() << L"\n";
   channel << L"session.client_type=" << (is_ime ? L"ime" : L"tsf") << L"\n";
+  channel << L"session.oop_ui=" << (oop_ui ? L"1" : L"0") << L"\n";
+  if (notify_hwnd) {
+    channel << L"session.notify_hwnd="
+            << std::to_wstring(reinterpret_cast<uintptr_t>(notify_hwnd))
+            << L"\n";
+  }
   channel << L".\n";
   return true;
 }
@@ -244,6 +291,10 @@ void Client::ShutdownServer() {
 
 bool Client::ProcessKeyEvent(KeyEvent const& keyEvent) {
   return m_pImpl->ProcessKeyEvent(keyEvent);
+}
+
+void Client::StageSurroundingText(std::wstring const& text) {
+  m_pImpl->StageSurroundingText(text);
 }
 
 bool Client::CommitComposition() {
@@ -300,6 +351,10 @@ void Client::EndMaintenance() {
 
 void Client::TrayCommand(UINT menuId) {
   m_pImpl->TrayCommand(menuId);
+}
+
+void Client::SetOutOfProcessUI(bool oop, HWND notifyHwnd) {
+  m_pImpl->SetOutOfProcessUI(oop, notifyHwnd);
 }
 
 bool Client::Echo() {

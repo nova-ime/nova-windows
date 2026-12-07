@@ -163,10 +163,11 @@ HRESULT WeaselTSF::_SetKeyboardOpen(BOOL fOpen) {
   HRESULT hr = E_FAIL;
   com_ptr<ITfCompartmentMgr> pCompMgr;
 
-  if (_pThreadMgr->QueryInterface(&pCompMgr) == S_OK) {
-    ITfCompartment* pCompartment;
+  if (_pThreadMgr && _pThreadMgr->QueryInterface(&pCompMgr) == S_OK) {
+    com_ptr<ITfCompartment> pCompartment;
     if (pCompMgr->GetCompartment(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
-                                 &pCompartment) == S_OK) {
+                                 &pCompartment) == S_OK &&
+        pCompartment) {
       VARIANT var;
       var.vt = VT_I4;
       var.lVal = fOpen;
@@ -180,34 +181,36 @@ HRESULT WeaselTSF::_SetKeyboardOpen(BOOL fOpen) {
 HRESULT WeaselTSF::_GetCompartmentDWORD(DWORD& value, const GUID guid) {
   HRESULT hr = E_FAIL;
   com_ptr<ITfCompartmentMgr> pComMgr;
-  if (_pThreadMgr->QueryInterface(&pComMgr) == S_OK) {
-    ITfCompartment* pCompartment;
-    if (pComMgr->GetCompartment(guid, &pCompartment) == S_OK) {
+  if (_pThreadMgr && _pThreadMgr->QueryInterface(&pComMgr) == S_OK) {
+    com_ptr<ITfCompartment> pCompartment;
+    if (pComMgr->GetCompartment(guid, &pCompartment) == S_OK && pCompartment) {
       VARIANT var;
+      VariantInit(&var);
       if (pCompartment->GetValue(&var) == S_OK) {
-        if (var.vt == VT_I4)
+        if (var.vt == VT_I4) {
           value = var.lVal;
-        else
+          hr = S_OK;
+        } else {
           hr = S_FALSE;
+        }
+        VariantClear(&var);
       }
     }
-    pCompartment->Release();
   }
   return hr;
 }
 
 HRESULT WeaselTSF::_SetCompartmentDWORD(const DWORD& value, const GUID guid) {
-  HRESULT hr = S_OK;
+  HRESULT hr = E_FAIL;
   com_ptr<ITfCompartmentMgr> pComMgr;
-  if (_pThreadMgr->QueryInterface(&pComMgr) == S_OK) {
-    ITfCompartment* pCompartment;
-    if (pComMgr->GetCompartment(guid, &pCompartment) == S_OK) {
+  if (_pThreadMgr && _pThreadMgr->QueryInterface(&pComMgr) == S_OK) {
+    com_ptr<ITfCompartment> pCompartment;
+    if (pComMgr->GetCompartment(guid, &pCompartment) == S_OK && pCompartment) {
       VARIANT var;
       var.vt = VT_I4;
       var.lVal = value;
       hr = pCompartment->SetValue(_tfClientId, &var);
     }
-    pCompartment->Release();
   }
   return hr;
 }
@@ -242,37 +245,50 @@ void WeaselTSF::_UninitCompartment() {
 }
 
 HRESULT WeaselTSF::_HandleCompartment(REFGUID guidCompartment) {
-  if (IsEqualGUID(guidCompartment, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)) {
-    if (_isToOpenClose) {
-      BOOL isOpen = _IsKeyboardOpen();
-      // clear composition when close keyboard
-      if (!isOpen && _pEditSessionContext) {
-        m_client.ClearComposition();
-        _EndComposition(_pEditSessionContext, true);
+  if (_inCompartmentUpdate)
+    return S_OK;
+  try {
+    if (IsEqualGUID(guidCompartment, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)) {
+      if (_isToOpenClose) {
+        BOOL isOpen = _IsKeyboardOpen();
+        // clear composition when close keyboard
+        if (!isOpen) {
+          _AbortComposition();
+        }
+        _EnableLanguageBar(isOpen);
+        _UpdateLanguageBar(_status);
+      } else {
+        // Only toggle ascii_mode on an actual open->closed request (e.g. Ctrl+Space);
+        // ignore spurious OPENCLOSE=TRUE writes from apps like gVim (#1899, #1681).
+        BOOL isOpen = _IsKeyboardOpen();
+        if (!isOpen) {
+          _status.ascii_mode = !_status.ascii_mode;
+          _inCompartmentUpdate = true;
+          _SetKeyboardOpen(true);
+          _inCompartmentUpdate = false;
+          if (_pLangBarButton && _pLangBarButton->IsLangBarDisabled())
+            _EnableLanguageBar(true);
+          _HandleLangBarMenuSelect(_status.ascii_mode
+                                       ? ID_WEASELTRAY_ENABLE_ASCII
+                                       : ID_WEASELTRAY_DISABLE_ASCII);
+          if (_pEditSessionContext)
+            m_client.ClearComposition();
+          _UpdateLanguageBar(_status);
+        }
       }
-      _EnableLanguageBar(isOpen);
-      _UpdateLanguageBar(_status);
-    } else {
-      _status.ascii_mode = !_status.ascii_mode;
-      _SetKeyboardOpen(true);
-      if (_pLangBarButton && _pLangBarButton->IsLangBarDisabled())
-        _EnableLanguageBar(true);
-      _HandleLangBarMenuSelect(_status.ascii_mode
-                                   ? ID_WEASELTRAY_ENABLE_ASCII
-                                   : ID_WEASELTRAY_DISABLE_ASCII);
-      if (_pEditSessionContext)
-        m_client.ClearComposition();
-      _UpdateLanguageBar(_status);
+    } else if (IsEqualGUID(guidCompartment,
+                           GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION)) {
+      BOOL isOpen = _IsKeyboardOpen();
+      if (isOpen) {
+        weasel::ResponseParser parser(NULL, NULL, &_status, NULL,
+                                      &_cand->style());
+        bool ok = m_client.GetResponseData(std::ref(parser));
+        if (ok)
+          _UpdateLanguageBar(_status);
+      }
     }
-  } else if (IsEqualGUID(guidCompartment,
-                         GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION)) {
-    BOOL isOpen = _IsKeyboardOpen();
-    if (isOpen) {
-      weasel::ResponseParser parser(NULL, NULL, &_status, NULL,
-                                    &_cand->style());
-      bool ok = m_client.GetResponseData(std::ref(parser));
-      _UpdateLanguageBar(_status);
-    }
+  } catch (...) {
+    _inCompartmentUpdate = false;
   }
   return S_OK;
 }

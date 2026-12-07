@@ -415,6 +415,13 @@ int register_text_service(const std::wstring& tsf_path,
     get_wow_arm32_system_dir(sysarm32, _countof(sysarm32));
 
     app = std::wstring(sysarm32) + L"\\" + app;
+  } else {
+    // Explicitly qualify System32\regsvr32.exe: when is_wow64==true the caller
+    // disabled WoW64 redirection (native 64-bit regsvr32); when false WoW64
+    // redirects to SysWOW64\regsvr32.exe (32-bit regsvr32).
+    WCHAR sysdir[MAX_PATH] = {0};
+    if (GetSystemDirectoryW(sysdir, _countof(sysdir)) > 0)
+      app = std::wstring(sysdir) + L"\\regsvr32.exe";
   }
 
   SHELLEXECUTEINFOW shExInfo = {0};
