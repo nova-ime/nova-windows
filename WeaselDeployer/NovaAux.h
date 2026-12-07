@@ -3,7 +3,7 @@
 //
 // 预编译的词库（data\build）用自然码形码。万象各辅助码版本的词条完全一样，形码只跟字有关，
 // 所以安装包只带一份不含形码的词条表（data\nova_aux\nova_wx.base.txt）和每种形码一张「字 → 形码」表：
-// 每种形码是一个辅助码插件（data\plugins\aux-<方案>\aux.tsv，见 include/NovaPlugins.h），用户也可以导入别的。
+// 每种形码是一个辅助码插件（data\plugins\aux-<方案>\codes.tsv，见 include/NovaPlugins.h），用户也可以导入别的。
 // 用户选了别的形码时：
 //   1. 生成 nova_wx.dict.yaml、nova_wx_jp.dict.yaml，写进用户目录（NovaAuxGen.cpp）。
 //   2. 用安装目录里的 rime_deployer.exe 编译到临时目录，读它的日志显示进度。

@@ -1,17 +1,15 @@
 #!/bin/bash
-# 插件校验的对拍：同一批插件文件夹分别用 nova-macos 的 scripts/novaplugin.py 和这里的 include/NovaPlugins.h
-# （novaplugin_check.cpp）校验，结果要一样。在 Mac 上跑：
+# 插件校验的三端对拍：同一批插件文件夹分别用 Python (novaplugin.py)、C++ (NovaPlugins.h)、
+# Swift (NovaPlugins.swift) 校验，结果必须完全一致。在 Mac 上跑：
 #
 #   NOVA_MACOS_DIR=../nova-macos nova/tests/plugins/run.sh
 #
-# 已知的、只差在文字上的地方（C++ 跟 Swift 版 NovaPlugins.swift 走）先抹平再比：
+# 已知的、只差在文字上的地方先抹平再比：
 #   - 文件名不合规：Python 给文件名加引号（{name!r}）。
-#   - manifest 看不懂的值：Python 写「看不懂：值」，Swift 写「看不懂 值」（值带前导空格）。
+#   - manifest 看不懂的值：Python 写「看不懂：值」，Swift/C++ 写「看不懂 值」。
 #   - 没给音节表、词条表时的提示。
-#   - keymap-nested-bad：下一层看不懂的值（keymap: initials: {zh}），Swift 原样记下不报错，novaplugin.py 报「看不懂」。
-#     这是 novaplugin.py 和 Swift 不一致，修好之前（NOVAPLUGIN_PY 指向修过的副本可以验证）先去掉 Python 这一行。
-# 每个插件里错误、提示的先后不比（Python 按 manifest 里 files: 的顺序，Swift 按文件名排）。
-# 另外：辅助码按 tiger 表生成词库，和 aux_tables.py gen 逐字节比对（NovaAuxGen.cpp）。
+# 每个插件里错误、提示的先后不比（Python 按 manifest 里 files: 的顺序，Swift/C++ 按文件名排）。
+# 另外：辅助码按 tiger/flypy 表生成词库，和 aux_tables.py gen 逐字节比对（NovaAuxGen.cpp）。
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 MACOS="${NOVA_MACOS_DIR:-../nova-macos}"
@@ -19,11 +17,16 @@ AUXDIR="$MACOS/.scratch/wanxiang/aux"
 T=$(mktemp -d -t nova-plugins)
 trap 'rm -rf "$T"' EXIT
 
+python3 -I -B "$MACOS/scripts/check_schema_sync.py"
+python3 -I -B "$MACOS/scripts/check_schema_sync.py" --self-test
 python3 -I -B nova/tests/plugins/make_fixtures.py "$MACOS/plugins" "$AUXDIR/nova_aux_tiger.txt" "$T/fx"
 clang++ -std=c++17 -O2 -Wall -Iinclude nova/tests/plugins/novaplugin_check.cpp -o "$T/check"
+CLANG_MODULE_CACHE_PATH=/tmp/nova-clang-cache SWIFTC_MODULE_CACHE_PATH=/tmp/nova-swift-cache TMPDIR=/tmp \
+  swiftc "$MACOS/sources/NovaPlugins.swift" nova/tests/plugins/novaplugin_check.swift -o "$T/check_swift"
 args=(--quanpin "$MACOS/nova-schema/nova_quanpin.txt" --base "$AUXDIR/nova_wx.base.txt")
 python3 -I -B "${NOVAPLUGIN_PY:-$MACOS/scripts/novaplugin.py}" check "$T"/fx/* "${args[@]}" >"$T/py.txt" || true
 "$T/check" "$T"/fx/* "${args[@]}" >"$T/cpp.txt" || true
+"$T/check_swift" "$T"/fx/* "${args[@]}" >"$T/swift.txt" || true
 
 normalize() {
   python3 -I -c '
@@ -37,8 +40,6 @@ for line in open(sys.argv[1], encoding="utf-8"):
     if line.startswith(("✓", "✗")):
         cur = [line, []]
         blocks.append(cur)
-    elif cur[0].endswith("/keymap-nested-bad（keymap-nested-bad，shuangpin）") and "看不懂" in line:
-        cur[0] = "✓" + cur[0][1:]
     else:
         cur[1].append(line)
 for head, body in blocks:
@@ -49,11 +50,16 @@ for head, body in blocks:
 }
 normalize "$T/py.txt" >"$T/py.norm"
 normalize "$T/cpp.txt" >"$T/cpp.norm"
+normalize "$T/swift.txt" >"$T/swift.norm"
 if ! diff -u "$T/py.norm" "$T/cpp.norm"; then
   echo "插件校验：Python 和 C++ 不一致"
   exit 1
 fi
-echo "插件校验：$(grep -c '^[✓✗]' "$T/py.norm") 个插件，Python 和 C++ 一致（$(grep -c '^✓' "$T/py.norm") 个通过）"
+if ! diff -u "$T/py.norm" "$T/swift.norm"; then
+  echo "插件校验：Python 和 Swift 不一致"
+  exit 1
+fi
+echo "插件校验：$(grep -c '^[✓✗]' "$T/py.norm") 个插件，Python / C++ / Swift 三端完全一致（$(grep -c '^✓' "$T/py.norm") 个通过）"
 [ -n "${NOVA_SHOW:-}" ] && cat "$T/cpp.txt"
 
 # scan()：内置目录 + 用户目录（用户的 flypy 坏了，不盖住内置的；用户的 mspy 改成辅助码类型，不收）。
@@ -106,3 +112,49 @@ for scheme in tiger:虎码 flypy:小鹤; do
   cmp "$T/gen-$id/py/nova_wx_jp.dict.yaml" "$T/gen-$id/cpp/nova_wx_jp.dict.yaml"
   echo "词库生成（${label}）：和 aux_tables.py 逐字节一致"
 done
+
+# NOVA_APP_VERSION 四模式校验：旧版拒绝 + undefined / 空串 / 未定义均回退至 1.0.6 通过。
+mkdir -p "$T/ver_fx/ver-test"
+printf '你好\thi\n' >"$T/ver_fx/ver-test/phrases.tsv"
+cat >"$T/ver_fx/ver-test/manifest.yaml" <<'EOF'
+id: ver-test
+type: phrase
+name: Version Test
+version: 1.0.0
+author: test
+license: MIT
+min_nova: 1.0.6
+files:
+EOF
+python3 -I -B "${NOVAPLUGIN_PY:-$MACOS/scripts/novaplugin.py}" seal "$T/ver_fx/ver-test" >/dev/null
+
+clang++ -std=c++17 -O2 -Wall -Iinclude -DNOVA_APP_VERSION='"1.0.5.6"' nova/tests/plugins/novaplugin_check.cpp -o "$T/check_ver_old"
+if "$T/check_ver_old" "$T/ver_fx/ver-test" >"$T/ver_old.txt"; then
+  echo "NOVA_APP_VERSION=1.0.5.6 应拒绝 min_nova: 1.0.6"
+  cat "$T/ver_old.txt"
+  exit 1
+fi
+grep -q '要 Nova 1.0.6 以上' "$T/ver_old.txt"
+
+clang++ -std=c++17 -O2 -Wall -Iinclude -DNOVA_APP_VERSION='"undefined"' nova/tests/plugins/novaplugin_check.cpp -o "$T/check_ver_undef"
+"$T/check_ver_undef" "$T/ver_fx/ver-test" >"$T/ver_undef.txt" || { cat "$T/ver_undef.txt"; exit 1; }
+grep -q '^✓ ' "$T/ver_undef.txt"
+
+clang++ -std=c++17 -O2 -Wall -Iinclude -DNOVA_APP_VERSION='""' nova/tests/plugins/novaplugin_check.cpp -o "$T/check_ver_empty"
+"$T/check_ver_empty" "$T/ver_fx/ver-test" >"$T/ver_empty.txt" || { cat "$T/ver_empty.txt"; exit 1; }
+grep -q '^✓ ' "$T/ver_empty.txt"
+
+"$T/check" "$T/ver_fx/ver-test" >"$T/ver_unset.txt" || { cat "$T/ver_unset.txt"; exit 1; }
+grep -q '^✓ ' "$T/ver_unset.txt"
+
+if clang++ -std=c++17 -O2 -Wall -Iinclude -DNOVA_STRICT_APP_VERSION -DNOVA_APP_VERSION='"undefined"' nova/tests/plugins/novaplugin_check.cpp -o "$T/check_ver_strict_bad" 2>"$T/strict_bad.err"; then
+  echo "NOVA_STRICT_APP_VERSION + undefined 应编译失败"
+  exit 1
+fi
+grep -q 'NOVA_APP_VERSION must be a valid numeric version' "$T/strict_bad.err"
+
+clang++ -std=c++17 -O2 -Wall -Iinclude -DNOVA_STRICT_APP_VERSION -DNOVA_APP_VERSION='"1.0.6"' nova/tests/plugins/novaplugin_check.cpp -o "$T/check_ver_strict_ok"
+"$T/check_ver_strict_ok" "$T/ver_fx/ver-test" >"$T/ver_strict_ok.txt" || { cat "$T/ver_strict_ok.txt"; exit 1; }
+grep -q '^✓ ' "$T/ver_strict_ok.txt"
+
+echo "NOVA_APP_VERSION 四模式及严格模式校验：通过"

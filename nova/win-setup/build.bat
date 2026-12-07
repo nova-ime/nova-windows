@@ -8,6 +8,9 @@ rem   3. build weasel: whole x64 solution, then Win32 WeaselTSF (weasel.dll for 
 rem Logs: %NOVA_ROOT%\build-*.log. Keep this file ASCII-only: cmd parses .bat in the console code page.
 setlocal EnableExtensions
 if not defined NOVA_ROOT set "NOVA_ROOT=C:\nova"
+if not defined NOVA_APP_VERSION (
+  if defined NOVA_VERSION (set "NOVA_APP_VERSION=%NOVA_VERSION%") else (set "NOVA_APP_VERSION=1.0.6")
+)
 set "R=%NOVA_ROOT%"
 call "%~dp0versions.bat"
 set "BOOST_ROOT=%R%\deps\boost_%BOOST_VER%"
@@ -25,6 +28,8 @@ copy /y "%M%\nova-lm\nova_context_helpers.h" "%LR%\plugins\nova-lm\" >nul || got
 copy /y "%M%\nova-lm\build-win.cmake" "%LR%\plugins\nova-lm\CMakeLists.txt" >nul || goto fail
 rem Nova patch on librime (nova-macos\nova-lm\librime-nova.patch). Skip if already applied; reset src/ if an older patch was applied.
 git -C "%LR%" apply --reverse --check "%M%\nova-lm\librime-nova.patch" >nul 2>&1 || (git -C "%LR%" checkout -- src/ && git -C "%LR%" apply "%M%\nova-lm\librime-nova.patch") || goto fail
+rem Nova generational/bounded GC patch on librime-lua (eliminates per-keystroke full GC stutter).
+git -C "%R%\src\librime-lua" apply --reverse --check "%M%\nova-lm\librime-lua-gc.patch" >nul 2>&1 || (git -C "%R%\src\librime-lua" checkout -- src/ && git -C "%R%\src\librime-lua" apply "%M%\nova-lm\librime-lua-gc.patch") || goto fail
 call :librime || goto fail
 
 echo [build] == weasel x64
@@ -82,7 +87,7 @@ setlocal
 call "%VCVARS%" x64 >nul || exit /b 1
 set "INCLUDE=%~dp0inc;%INCLUDE%"
 cd /d "%W%"
-cscript //nologo render.js weasel.props BOOST_ROOT PLATFORM_TOOLSET VERSION_MAJOR VERSION_MINOR VERSION_PATCH PRODUCT_VERSION FILE_VERSION || exit /b 1
+cscript //nologo render.js weasel.props BOOST_ROOT PLATFORM_TOOLSET VERSION_MAJOR VERSION_MINOR VERSION_PATCH PRODUCT_VERSION FILE_VERSION NOVA_APP_VERSION || exit /b 1
 msbuild weasel.sln /m /t:Build /p:Configuration=Release /p:Platform=x64 /p:WindowsTargetPlatformVersion=%SDKVER% /nologo /v:minimal > "%R%\build-weasel64.log" 2>&1 || (findstr /i "error" "%R%\build-weasel64.log" & exit /b 1)
 endlocal
 exit /b 0

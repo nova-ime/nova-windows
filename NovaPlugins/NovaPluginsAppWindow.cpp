@@ -38,6 +38,7 @@ enum : int {
   IDC_IMPORT_LOCAL = 3007,
 
   IDC_LIST = 3010,
+  IDC_OPEN_PLUGINS_DIR = 3011,
 
   IDC_BTN_PRIMARY = 3020,
   IDC_BTN_UPDATE = 3021,
@@ -93,13 +94,117 @@ struct LocalModelConfirm {
   nova_store::ImportPreview preview;
 };
 
+struct ThemePalette {
+  bool dark = false;
+  COLORREF header_bg = RGB(0xF6, 0xF8, 0xFA);
+  COLORREF sidebar_bg = RGB(0xF3, 0xF5, 0xF8);
+  COLORREF content_bg = RGB(0xFF, 0xFF, 0xFF);
+  COLORREF card_bg = RGB(0xF8, 0xFA, 0xFC);
+  COLORREF divider = RGB(0xE2, 0xE8, 0xF0);
+  COLORREF text_primary = RGB(0x0F, 0x17, 0x2A);
+  COLORREF text_secondary = RGB(0x47, 0x55, 0x69);
+  COLORREF text_muted = RGB(0x64, 0x74, 0x8B);
+  COLORREF accent = RGB(0x25, 0x63, 0xEB);
+  COLORREF accent_hover = RGB(0x1D, 0x4E, 0xD8);
+  COLORREF accent_text = RGB(0xFF, 0xFF, 0xFF);
+  COLORREF sel_bg = RGB(0xE6, 0xF0, 0xFE);
+  COLORREF sel_border = RGB(0xBF, 0xDB, 0xFE);
+  COLORREF hover_bg = RGB(0xE9, 0xEE, 0xF5);
+  COLORREF tab_idle_bg = RGB(0xEB, 0xEF, 0xF4);
+  COLORREF tab_active_bg = RGB(0xFF, 0xFF, 0xFF);
+  COLORREF tab_active_border = RGB(0xCB, 0xD5, 0xE1);
+  COLORREF error_text = RGB(0xDC, 0x26, 0x26);
+};
+
+struct BadgeSpec {
+  std::wstring text;
+  COLORREF fg = 0;
+  COLORREF bg = 0;
+};
+
+struct ListRow {
+  enum class Kind {
+    kHeader = 0,
+    kInstalled = 1,
+    kMarket = 2,
+  };
+  Kind kind = Kind::kHeader;
+  size_t index = 0;
+  std::wstring header_title;
+  int header_count = 0;
+};
+
+ThemePalette make_palette(bool dark) {
+  ThemePalette p;
+  p.dark = dark;
+  if (!dark)
+    return p;
+  p.header_bg = RGB(0x1E, 0x21, 0x26);
+  p.sidebar_bg = RGB(0x18, 0x1B, 0x1F);
+  p.content_bg = RGB(0x23, 0x27, 0x2E);
+  p.card_bg = RGB(0x1C, 0x20, 0x26);
+  p.divider = RGB(0x32, 0x38, 0x42);
+  p.text_primary = RGB(0xF1, 0xF5, 0xF9);
+  p.text_secondary = RGB(0xCB, 0xD5, 0xE1);
+  p.text_muted = RGB(0x94, 0xA3, 0xB8);
+  p.accent = RGB(0x3B, 0x82, 0xF6);
+  p.accent_hover = RGB(0x60, 0xA5, 0xFA);
+  p.accent_text = RGB(0xFF, 0xFF, 0xFF);
+  p.sel_bg = RGB(0x27, 0x37, 0x52);
+  p.sel_border = RGB(0x3B, 0x59, 0x84);
+  p.hover_bg = RGB(0x22, 0x26, 0x2D);
+  p.tab_idle_bg = RGB(0x26, 0x2B, 0x33);
+  p.tab_active_bg = RGB(0x33, 0x3A, 0x45);
+  p.tab_active_border = RGB(0x47, 0x55, 0x69);
+  p.error_text = RGB(0xF8, 0x71, 0x71);
+  return p;
+}
+
+BadgeSpec make_status_badge(const ThemePalette& pal,
+                            const std::wstring& label,
+                            int tone) {
+  // tone: 0=neutral, 1=accent(blue), 2=success(green), 3=warn(amber), 4=danger(red)
+  if (!pal.dark) {
+    switch (tone) {
+      case 1: return {label, RGB(0x1D, 0x4E, 0xD8), RGB(0xDB, 0xEA, 0xFE)};
+      case 2: return {label, RGB(0x04, 0x78, 0x57), RGB(0xD1, 0xFA, 0xE5)};
+      case 3: return {label, RGB(0xB4, 0x53, 0x09), RGB(0xFE, 0xF3, 0xC7)};
+      case 4: return {label, RGB(0xB9, 0x1C, 0x1C), RGB(0xFE, 0xE2, 0xE2)};
+      default: return {label, RGB(0x47, 0x55, 0x69), RGB(0xE2, 0xE8, 0xF0)};
+    }
+  }
+  switch (tone) {
+    case 1: return {label, RGB(0x93, 0xC5, 0xFD), RGB(0x1E, 0x3A, 0x5F)};
+    case 2: return {label, RGB(0x6E, 0xE7, 0xB7), RGB(0x13, 0x3A, 0x2C)};
+    case 3: return {label, RGB(0xFC, 0xD3, 0x4D), RGB(0x42, 0x2E, 0x12)};
+    case 4: return {label, RGB(0xFC, 0xA5, 0xA5), RGB(0x45, 0x1A, 0x1A)};
+    default: return {label, RGB(0xCB, 0xD5, 0xE1), RGB(0x2E, 0x34, 0x40)};
+  }
+}
+
 struct AppWindow {
   HWND hwnd = NULL;
   HFONT font = NULL;
   HFONT bold = NULL;
+  HFONT small_font = NULL;
+  HFONT small_bold = NULL;
   HFONT title_font = NULL;
   int dpi = 96;
   ViewMode mode = ViewMode::kInstalled;
+
+  ThemePalette pal;
+  HBRUSH br_header = NULL;
+  HBRUSH br_sidebar = NULL;
+  HBRUSH br_content = NULL;
+  HBRUSH br_card = NULL;
+
+  // 布局几何（供 WM_PAINT 绘制分区背景、分割线与徽章）
+  int header_bottom_y = 0;
+  int sidebar_right_x = 0;
+  int left_bottom_y = 0;
+  RECT badges_rect = {};
+  RECT readme_frame_rect = {};
+  RECT status_sep_rect = {};
 
   // 顶部工具栏
   HWND mode_installed_btn = NULL;
@@ -110,15 +215,22 @@ struct AppWindow {
   HWND source_btn = NULL;
   HWND import_btn = NULL;
 
-  // 左侧列表
+  // 左侧分组列表 + 底栏
   HWND list_box = NULL;
+  HWND open_plugins_dir_btn = NULL;
+  HWND drop_hint_lbl = NULL;
+  std::vector<ListRow> rows;
+  int hover_row = -1;
+  int last_selected_row = -1;
 
   // 右侧详情区
   HWND title_lbl = NULL;
+  std::vector<BadgeSpec> detail_badges;
   HWND desc_lbl = NULL;
   HWND meta_lbl = NULL;
   HWND problems_lbl = NULL;
   HWND status_edit = NULL;
+  bool status_visible = false;
 
   HWND btn_primary = NULL;
   HWND btn_update = NULL;
@@ -306,12 +418,76 @@ int measure_text_height(HDC dc, HFONT font, const std::wstring& text, int width)
   return (rc.bottom - rc.top) + g->px(2);
 }
 
+void layout();
+
+void destroy_theme_brushes() {
+  if (!g)
+    return;
+  auto del = [](HBRUSH& b) {
+    if (b) {
+      DeleteObject(b);
+      b = NULL;
+    }
+  };
+  del(g->br_header);
+  del(g->br_sidebar);
+  del(g->br_content);
+  del(g->br_card);
+}
+
+void apply_dwm_titlebar_theme(HWND hwnd, bool dark) {
+  if (!hwnd)
+    return;
+  HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+  if (!dwm)
+    return;
+  using DwmSetAttrFn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+  auto fn = reinterpret_cast<DwmSetAttrFn>(
+      GetProcAddress(dwm, "DwmSetWindowAttribute"));
+  if (fn) {
+    const BOOL val = dark ? TRUE : FALSE;
+    // 20 = DWMWA_USE_IMMERSIVE_DARK_MODE (Win10 20H1+ / Win11), 19 = older Win10
+    if (FAILED(fn(hwnd, 20, &val, sizeof(val))))
+      fn(hwnd, 19, &val, sizeof(val));
+  }
+  FreeLibrary(dwm);
+}
+
+void apply_theme() {
+  if (!g)
+    return;
+  destroy_theme_brushes();
+  g->pal = make_palette(IsUserDarkMode() != FALSE);
+  g->br_header = CreateSolidBrush(g->pal.header_bg);
+  g->br_sidebar = CreateSolidBrush(g->pal.sidebar_bg);
+  g->br_content = CreateSolidBrush(g->pal.content_bg);
+  g->br_card = CreateSolidBrush(g->pal.card_bg);
+  if (g->hwnd) {
+    apply_dwm_titlebar_theme(g->hwnd, g->pal.dark);
+    if (g->list_box)
+      SetWindowTheme(g->list_box, g->pal.dark ? L"DarkMode_Explorer" : L"Explorer", NULL);
+    if (g->readme_edit)
+      SetWindowTheme(g->readme_edit, g->pal.dark ? L"DarkMode_Explorer" : L"Explorer", NULL);
+    InvalidateRect(g->hwnd, NULL, TRUE);
+    if (g->list_box)
+      InvalidateRect(g->list_box, NULL, TRUE);
+  }
+}
+
 void set_status(const std::wstring& text, bool is_error) {
   if (!g || !g->status_edit)
     return;
   g->status_is_error = is_error;
+  const bool show = !text.empty();
+  const bool vis_changed = (g->status_visible != show);
+  g->status_visible = show;
   SetWindowTextW(g->status_edit, normalize_crlf(wtou8(text)).c_str());
-  InvalidateRect(g->status_edit, NULL, TRUE);
+  ShowWindow(g->status_edit, show ? SW_SHOW : SW_HIDE);
+  if (vis_changed) {
+    layout();
+  } else {
+    InvalidateRect(g->status_edit, NULL, TRUE);
+  }
 }
 
 void sync_toolbar_busy_state() {
@@ -333,85 +509,122 @@ void layout() {
   if (cw <= 0 || ch <= 0)
     return;
 
-  const int m = g->px(12);
-  const int gap = g->px(10);
+  const int m = g->px(14);
+  const int gap = g->px(8);
+  const int top_pad_y = g->px(11);
   const int top_h = g->px(28);
+  g->header_bottom_y = top_pad_y * 2 + top_h;
 
-  // 顶部栏：[已安装][插件市场]  [分类筛选]  [搜索框……]  [刷新市场][源设置…][导入本地包…]
+  // 顶部栏：[已安装 (N)][插件市场 (M)]  [分类筛选]  [搜索框……]  [刷新市场][源设置…][导入本地包…]
   int tx = m;
-  const int mode_w = g->px(84);
-  move_ctrl(g->mode_installed_btn, tx, m, mode_w, top_h);
-  tx += mode_w + g->px(4);
-  move_ctrl(g->mode_market_btn, tx, m, mode_w, top_h);
-  tx += mode_w + gap;
+  const int inst_tab_w = g->px(108);
+  const int mkt_tab_w = g->px(116);
+  move_ctrl(g->mode_installed_btn, tx, top_pad_y, inst_tab_w, top_h);
+  tx += inst_tab_w + g->px(4);
+  move_ctrl(g->mode_market_btn, tx, top_pad_y, mkt_tab_w, top_h);
+  tx += mkt_tab_w + g->px(10);
 
-  const int cat_w = g->px(112);
-  SetWindowPos(g->category_combo, NULL, tx, m + g->px(1), cat_w, g->px(280),
+  const int cat_w = g->px(106);
+  SetWindowPos(g->category_combo, NULL, tx, top_pad_y + g->px(2), cat_w, g->px(300),
                SWP_NOZORDER | SWP_NOACTIVATE);
   tx += cat_w + gap;
 
-  const int refresh_w = g->px(84);
-  const int src_w = g->px(78);
-  const int imp_w = g->px(102);
+  const int refresh_w = g->px(78);
+  const int src_w = g->px(74);
+  const int imp_w = g->px(112);
   const int right_btns_w = refresh_w + g->px(6) + src_w + g->px(6) + imp_w;
   const int right_btns_x = cw - m - right_btns_w;
 
-  const int search_w = (std::max)(g->px(120), right_btns_x - gap - tx);
-  move_ctrl(g->search_edit, tx, m + g->px(1), search_w, top_h - g->px(2));
+  const int search_w = (std::max)(g->px(110), right_btns_x - gap - tx);
+  move_ctrl(g->search_edit, tx, top_pad_y + g->px(2), search_w, top_h - g->px(4));
 
   int bx = tx + search_w + gap;
-  move_ctrl(g->refresh_btn, bx, m, refresh_w, top_h);
+  move_ctrl(g->refresh_btn, bx, top_pad_y, refresh_w, top_h);
   bx += refresh_w + g->px(6);
-  move_ctrl(g->source_btn, bx, m, src_w, top_h);
+  move_ctrl(g->source_btn, bx, top_pad_y, src_w, top_h);
   bx += src_w + g->px(6);
-  move_ctrl(g->import_btn, bx, m, imp_w, top_h);
+  move_ctrl(g->import_btn, bx, top_pad_y, imp_w, top_h);
 
-  const int body_top = m + top_h + g->px(10);
-  const int body_h = (std::max)(g->px(120), ch - body_top - m);
-  const int left_w = (std::min)(g->px(310), (std::max)(g->px(220), cw * 34 / 100));
-  move_ctrl(g->list_box, m, body_top, left_w, body_h);
-  SendMessageW(g->list_box, LB_SETITEMHEIGHT, 0, g->px(24));
+  // 左侧分组列表 + 底栏（对齐 macOS）
+  const int body_top = g->header_bottom_y + 1;
+  const int left_w = (std::min)(g->px(330), (std::max)(g->px(248), cw * 34 / 100));
+  g->sidebar_right_x = left_w;
+  const int left_bottom_h = g->px(38);
+  g->left_bottom_y = (std::max)(body_top + g->px(80), ch - left_bottom_h);
+  const int list_h = (std::max)(g->px(60), g->left_bottom_y - body_top - g->px(4));
+  move_ctrl(g->list_box, 0, body_top + g->px(4), left_w, list_h);
 
-  const int right_x = m + left_w + g->px(12);
-  const int right_w = (std::max)(g->px(240), cw - right_x - m);
+  const int dir_btn_w = g->px(108);
+  const int dir_btn_h = g->px(24);
+  const int lb_y = g->left_bottom_y + (left_bottom_h - dir_btn_h) / 2;
+  move_ctrl(g->open_plugins_dir_btn, g->px(10), lb_y, dir_btn_w, dir_btn_h);
+  const int hint_x = g->px(10) + dir_btn_w + g->px(8);
+  const int hint_w = (std::max)(0, left_w - hint_x - g->px(10));
+  move_ctrl(g->drop_hint_lbl, hint_x, lb_y + g->px(4), hint_w, g->px(18));
+  ShowWindow(g->drop_hint_lbl, hint_w >= g->px(80) ? SW_SHOW : SW_HIDE);
+
+  // 右侧详情区
+  const int right_pad_x = g->px(24);
+  const int right_x = g->sidebar_right_x + 1 + right_pad_x;
+  const int right_w = (std::max)(g->px(240), cw - right_x - right_pad_x);
+
+  // 底部可折叠状态栏（空闲时隐藏，腾出更多空间给 README）
+  int content_bottom = ch - g->px(16);
+  if (g->status_visible) {
+    const int status_h = g->px(38);
+    const int status_y = ch - status_h - g->px(8);
+    g->status_sep_rect = {g->sidebar_right_x + 1, status_y - g->px(6), cw, status_y - g->px(5)};
+    move_ctrl(g->status_edit, right_x, status_y, right_w, status_h);
+    content_bottom = status_y - g->px(14);
+  } else {
+    g->status_sep_rect = {0, 0, 0, 0};
+  }
 
   HDC dc = GetDC(g->hwnd);
-  int y = body_top;
+  int y = body_top + g->px(18);
 
-  const int title_h = g->px(26);
+  const int title_h = g->px(30);
   move_ctrl(g->title_lbl, right_x, y, right_w, title_h);
   y += title_h + g->px(4);
+
+  if (!g->detail_badges.empty()) {
+    const int badge_h = g->px(22);
+    g->badges_rect = {right_x, y, right_x + right_w, y + badge_h};
+    y += badge_h + g->px(10);
+  } else {
+    g->badges_rect = {0, 0, 0, 0};
+  }
 
   if (!g->desc_text.empty()) {
     const int dh = (std::min)(g->px(54), measure_text_height(dc, g->font, g->desc_text, right_w));
     move_ctrl(g->desc_lbl, right_x, y, right_w, dh);
     ShowWindow(g->desc_lbl, SW_SHOW);
-    y += dh + g->px(6);
+    y += dh + g->px(8);
   } else {
     ShowWindow(g->desc_lbl, SW_HIDE);
   }
 
   if (!g->meta_text.empty()) {
-    const int mh = (std::min)(g->px(136), measure_text_height(dc, g->font, g->meta_text, right_w));
+    const int mh = (std::min)(g->px(96), measure_text_height(dc, g->small_font, g->meta_text, right_w));
     move_ctrl(g->meta_lbl, right_x, y, right_w, mh);
     ShowWindow(g->meta_lbl, SW_SHOW);
-    y += mh + g->px(6);
+    y += mh + g->px(8);
   } else {
     ShowWindow(g->meta_lbl, SW_HIDE);
   }
 
   if (!g->problems_text.empty()) {
-    const int ph = (std::min)(g->px(84), measure_text_height(dc, g->font, g->problems_text, right_w));
+    const int ph = (std::min)(g->px(76), measure_text_height(dc, g->small_font, g->problems_text, right_w));
     move_ctrl(g->problems_lbl, right_x, y, right_w, ph);
     ShowWindow(g->problems_lbl, SW_SHOW);
-    y += ph + g->px(6);
+    y += ph + g->px(8);
   } else {
     ShowWindow(g->problems_lbl, SW_HIDE);
   }
 
   // 操作按钮行（根据可见按钮自适应排布）
   int ax = right_x;
-  const int btn_h = g->px(28);
+  const int btn_h = g->px(30);
   const int bgap = g->px(8);
   auto place_if_visible = [&](HWND btn, int w_dip) {
     if (btn && IsWindowVisible(btn)) {
@@ -420,29 +633,24 @@ void layout() {
       ax += bw + bgap;
     }
   };
-  place_if_visible(g->btn_primary, g->mode == ViewMode::kMarket ? 136 : 108);
-  place_if_visible(g->btn_update, 126);
-  place_if_visible(g->btn_open_dir, 88);
-  place_if_visible(g->btn_homepage, 88);
-  place_if_visible(g->btn_uninstall, 68);
-  y += btn_h + g->px(8);
-
-  // 状态/进度框
-  const int status_h = g->px(44);
-  move_ctrl(g->status_edit, right_x, y, right_w, status_h);
-  y += status_h + g->px(8);
+  place_if_visible(g->btn_primary, g->mode == ViewMode::kMarket ? 132 : 104);
+  place_if_visible(g->btn_update, 118);
+  place_if_visible(g->btn_open_dir, 86);
+  place_if_visible(g->btn_homepage, 86);
+  place_if_visible(g->btn_uninstall, 66);
+  y += btn_h + g->px(12);
 
   // 动态插件设置项（仅「已安装」模式）
   if (!g->setting_ctrls.empty()) {
-    const int hdr_h = g->px(20);
+    const int hdr_h = g->px(22);
     move_ctrl(g->settings_hdr, right_x, y, right_w, hdr_h);
     ShowWindow(g->settings_hdr, SW_SHOW);
-    y += hdr_h + g->px(4);
+    y += hdr_h + g->px(6);
     for (auto& sc : g->setting_ctrls) {
       if (sc.spec.type == "bool") {
         const int cb_h = g->px(22);
         move_ctrl(sc.control, right_x, y, right_w, cb_h);
-        y += cb_h + g->px(2);
+        y += cb_h + g->px(3);
       } else if (sc.spec.type == "slider") {
         const int row_h = g->px(24);
         const int lbl_w = g->px(112);
@@ -451,7 +659,7 @@ void layout() {
         move_ctrl(sc.label, right_x, y + g->px(3), lbl_w, g->px(20));
         move_ctrl(sc.control, right_x + lbl_w + g->px(6), y, tb_w, row_h);
         move_ctrl(sc.value_lbl, right_x + lbl_w + g->px(6) + tb_w + g->px(6), y + g->px(3), val_w, g->px(20));
-        y += row_h + g->px(2);
+        y += row_h + g->px(3);
       } else if (sc.spec.type == "select") {
         const int row_h = g->px(24);
         const int lbl_w = g->px(120);
@@ -459,24 +667,28 @@ void layout() {
         move_ctrl(sc.label, right_x, y + g->px(3), lbl_w, g->px(20));
         SetWindowPos(sc.control, NULL, right_x + right_w - cb_w, y, cb_w, g->px(180),
                      SWP_NOZORDER | SWP_NOACTIVATE);
-        y += row_h + g->px(4);
+        y += row_h + g->px(5);
       }
       if (sc.hint_lbl) {
         const std::wstring htxt = w(sc.spec.hint);
-        const int hh = (std::min)(g->px(40), measure_text_height(dc, g->font, htxt, right_w - g->px(16)));
+        const int hh = (std::min)(g->px(40), measure_text_height(dc, g->small_font, htxt, right_w - g->px(16)));
         move_ctrl(sc.hint_lbl, right_x + g->px(16), y, right_w - g->px(16), hh);
         y += hh + g->px(4);
       }
     }
-    y += g->px(4);
+    y += g->px(8);
   } else if (g->settings_hdr) {
     ShowWindow(g->settings_hdr, SW_HIDE);
   }
 
   ReleaseDC(g->hwnd, dc);
 
-  const int readme_h = (std::max)(g->px(80), ch - m - y);
-  move_ctrl(g->readme_edit, right_x, y, right_w, readme_h);
+  const int readme_h = (std::max)(g->px(80), content_bottom - y);
+  g->readme_frame_rect = {right_x, y, right_x + right_w, y + readme_h};
+  const int pad = g->px(8);
+  move_ctrl(g->readme_edit, right_x + pad, y + pad,
+            (std::max)(g->px(40), right_w - pad * 2),
+            (std::max)(g->px(40), readme_h - pad * 2));
 
   InvalidateRect(g->hwnd, NULL, TRUE);
 }
@@ -668,59 +880,81 @@ const np::Plugin* selected_installed() {
   if (!g || g->mode != ViewMode::kInstalled)
     return nullptr;
   const int sel = static_cast<int>(SendMessageW(g->list_box, LB_GETCURSEL, 0, 0));
-  if (sel == LB_ERR || sel < 0)
+  if (sel == LB_ERR || sel < 0 || static_cast<size_t>(sel) >= g->rows.size())
     return nullptr;
-  const LRESULT data = SendMessageW(g->list_box, LB_GETITEMDATA, sel, 0);
-  if (data == LB_ERR || data < 0 || static_cast<size_t>(data) >= g->plugins.size())
+  const auto& row = g->rows[static_cast<size_t>(sel)];
+  if (row.kind != ListRow::Kind::kInstalled || row.index >= g->plugins.size())
     return nullptr;
-  return &g->plugins[static_cast<size_t>(data)];
+  return &g->plugins[row.index];
 }
 
 const nm::MarketEntry* selected_market() {
   if (!g || g->mode != ViewMode::kMarket)
     return nullptr;
   const int sel = static_cast<int>(SendMessageW(g->list_box, LB_GETCURSEL, 0, 0));
-  if (sel == LB_ERR || sel < 0)
+  if (sel == LB_ERR || sel < 0 || static_cast<size_t>(sel) >= g->rows.size())
     return nullptr;
-  const LRESULT data = SendMessageW(g->list_box, LB_GETITEMDATA, sel, 0);
-  if (data == LB_ERR || data < 0 || static_cast<size_t>(data) >= g->registry.plugins.size())
+  const auto& row = g->rows[static_cast<size_t>(sel)];
+  if (row.kind != ListRow::Kind::kMarket || row.index >= g->registry.plugins.size())
     return nullptr;
-  return &g->registry.plugins[static_cast<size_t>(data)];
+  return &g->registry.plugins[row.index];
 }
 
-std::wstring installed_list_label(const np::Plugin& p) {
-  std::wstring suffix;
-  if (!p.usable()) {
-    suffix = L"[不可用]";
-  } else if (has_market_update(p)) {
-    suffix = L"[可更新]";
-  } else if (nova_store::in_use(p, g->plugins, "")) {
-    suffix = L"[使用中]";
-  } else if (nova_store::is_enabled(p)) {
-    suffix = L"[已开]";
-  } else {
-    suffix = L"[已关]";
-  }
-  return w(p.name) + L"  " + suffix;
+BadgeSpec installed_status_badge(const np::Plugin& p) {
+  if (!p.usable())
+    return make_status_badge(g->pal, L"不可用", 4);
+  if (has_market_update(p))
+    return make_status_badge(g->pal, L"可更新", 3);
+  if (nova_store::in_use(p, g->plugins, ""))
+    return make_status_badge(g->pal, L"使用中", 1);
+  if (nova_store::is_enabled(p))
+    return make_status_badge(g->pal, L"已启用", 2);
+  return make_status_badge(g->pal, L"已停用", 0);
 }
 
-std::wstring market_list_label(const nm::MarketEntry& e) {
-  std::wstring suffix;
-  if (const np::Plugin* inst = find_installed_plugin(e.id)) {
-    if (!e.version.empty() && (inst->version.empty() ? !inst->builtin : nm::version_less(inst->version, e.version))) {
-      suffix = L"  [可更新]";
-    } else if (nova_store::in_use(*inst, g->plugins, "")) {
-      suffix = L"  [使用中]";
-    } else {
-      suffix = L"  [已装]";
-    }
+std::optional<BadgeSpec> market_status_badge(const nm::MarketEntry& e) {
+  const np::Plugin* inst = find_installed_plugin(e.id);
+  if (!inst)
+    return std::nullopt;
+  if (!e.version.empty() &&
+      (inst->version.empty() ? !inst->builtin : nm::version_less(inst->version, e.version))) {
+    return make_status_badge(g->pal, L"可更新", 3);
   }
-  return w(e.name) + L" · " + w(e.type_name()) + suffix;
+  if (nova_store::in_use(*inst, g->plugins, ""))
+    return make_status_badge(g->pal, L"使用中", 1);
+  return make_status_badge(g->pal, L"已安装", 1);
+}
+
+void update_tab_labels() {
+  if (!g)
+    return;
+  int upd_count = 0;
+  for (const auto& p : g->plugins) {
+    if (!p.builtin && has_market_update(p))
+      ++upd_count;
+  }
+  std::wstring inst_lbl = L"已安装 (" + std::to_wstring(g->plugins.size()) + L")";
+  std::wstring mkt_lbl = L"插件市场";
+  if (!g->registry.plugins.empty()) {
+    mkt_lbl += L" (" + std::to_wstring(g->registry.plugins.size()) + L")";
+  } else if (upd_count > 0) {
+    mkt_lbl += L" (" + std::to_wstring(upd_count) + L" 可更新)";
+  }
+  if (g->mode_installed_btn) {
+    SetWindowTextW(g->mode_installed_btn, inst_lbl.c_str());
+    InvalidateRect(g->mode_installed_btn, NULL, FALSE);
+  }
+  if (g->mode_market_btn) {
+    SetWindowTextW(g->mode_market_btn, mkt_lbl.c_str());
+    InvalidateRect(g->mode_market_btn, NULL, FALSE);
+  }
 }
 
 void update_details() {
   if (!g)
     return;
+
+  g->detail_badges.clear();
 
   if (g->mode == ViewMode::kInstalled) {
     const np::Plugin* p = selected_installed();
@@ -751,24 +985,34 @@ void update_details() {
 
     const nm::MarketEntry* me = find_market_entry(p->id);
     SetWindowTextW(g->title_lbl, w(p->name).c_str());
+    g->detail_badges.push_back(
+        make_status_badge(g->pal, w(installed_type_label(p->type)), 0));
+    if (!p->version.empty()) {
+      g->detail_badges.push_back(
+          make_status_badge(g->pal, L"v" + w(p->version), 0));
+    }
+    if (p->builtin) {
+      g->detail_badges.push_back(make_status_badge(g->pal, L"核心内置", 0));
+    } else if (p->overrides) {
+      g->detail_badges.push_back(make_status_badge(g->pal, L"覆盖内置", 1));
+    } else {
+      g->detail_badges.push_back(make_status_badge(g->pal, L"用户安装", 1));
+    }
+    g->detail_badges.push_back(installed_status_badge(*p));
+
     g->desc_text = w(p->description);
     SetWindowTextW(g->desc_lbl, g->desc_text.c_str());
 
-    const std::wstring origin =
-        p->builtin ? L"内置" : (p->overrides ? L"用户安装（覆盖同名内置）" : L"用户安装");
-    std::wstring meta = L"版本：" + (p->version.empty() ? L"—" : w(p->version)) +
-                        L" · 类型：" + w(installed_type_label(p->type)) +
-                        L" · 作者：" + (p->author.empty() ? L"未知" : w(p->author)) +
-                        L" · 许可：" + (p->license.empty() ? L"未注明" : w(p->license)) +
-                        L" · ID：" + w(p->id);
-    meta += L"\n来源：" + origin;
+    std::wstring meta = L"作者：" + (p->author.empty() ? L"未知" : w(p->author)) +
+                        L"  ·  许可：" + (p->license.empty() ? L"未注明" : w(p->license)) +
+                        L"  ·  ID：" + w(p->id);
     if (!p->source.empty())
-      meta += L"（" + w(p->source) + L"）";
+      meta += L"  ·  来源：" + w(p->source);
     if (p->type == "model") {
       meta += L"\n模型架构：" + w(p->model_arch.empty() ? "gpt2" : p->model_arch) +
-              L" · 体积：" + format_size(p->model_size_bytes);
+              L"  ·  体积：" + format_size(p->model_size_bytes);
       if (!p->model_eval.empty())
-        meta += L" · 评测：" + w(p->model_eval);
+        meta += L"  ·  评测：" + w(p->model_eval);
     }
     const bool in_use = p->usable() && nova_store::in_use(*p, g->plugins, "");
     if (in_use)
@@ -793,6 +1037,7 @@ void update_details() {
       SetWindowTextW(g->btn_primary, L"启用插件");
       EnableWindow(g->btn_primary, !g->busy_task ? TRUE : FALSE);
     }
+    InvalidateRect(g->btn_primary, NULL, FALSE);
 
     if (me && has_market_update(*p)) {
       const bool ver_incompatible =
@@ -856,6 +1101,7 @@ void update_details() {
     SetWindowTextW(g->btn_primary, L"一键安装");
     ShowWindow(g->btn_primary, SW_SHOW);
     EnableWindow(g->btn_primary, FALSE);
+    InvalidateRect(g->btn_primary, NULL, FALSE);
     ShowWindow(g->btn_update, SW_HIDE);
     ShowWindow(g->btn_open_dir, SW_HIDE);
     ShowWindow(g->btn_homepage, SW_SHOW);
@@ -868,21 +1114,24 @@ void update_details() {
 
   const np::Plugin* inst = find_installed_plugin(e->id);
   SetWindowTextW(g->title_lbl, w(e->name).c_str());
+  g->detail_badges.push_back(make_status_badge(g->pal, w(e->type_name()), 0));
+  if (!e->version.empty())
+    g->detail_badges.push_back(make_status_badge(g->pal, L"v" + w(e->version), 0));
+  if (e->size > 0)
+    g->detail_badges.push_back(make_status_badge(g->pal, format_size(e->size), 0));
+  if (auto b = market_status_badge(*e))
+    g->detail_badges.push_back(*b);
+
   g->desc_text = w(e->description);
   SetWindowTextW(g->desc_lbl, g->desc_text.c_str());
 
-  std::wstring meta = L"版本：v" + (e->version.empty() ? L"—" : w(e->version)) +
-                      L" · 类型：" + w(e->type_name()) +
-                      L" · 作者：" + (e->author.empty() ? L"未知" : w(e->author)) +
-                      L" · 许可：" + (e->license.empty() ? L"未注明" : w(e->license)) +
-                      L" · ID：" + w(e->id);
-  meta += L"\n包体积：" + format_size(e->size);
+  std::wstring meta = L"作者：" + (e->author.empty() ? L"未知" : w(e->author)) +
+                      L"  ·  许可：" + (e->license.empty() ? L"未注明" : w(e->license)) +
+                      L"  ·  ID：" + w(e->id);
   if (!e->min_nova_version.empty())
-    meta += L" · 最低要求：Nova " + w(e->min_nova_version);
+    meta += L"  ·  最低要求：Nova " + w(e->min_nova_version);
   if (inst && !inst->version.empty())
-    meta += L" · 本地已装：v" + w(inst->version);
-  if (!e->sha256.empty())
-    meta += L"\nSHA-256：" + w(e->sha256);
+    meta += L"  ·  本地已装：v" + w(inst->version);
   g->meta_text = meta;
   SetWindowTextW(g->meta_lbl, g->meta_text.c_str());
 
@@ -909,6 +1158,7 @@ void update_details() {
     SetWindowTextW(g->btn_primary, L"一键安装");
     EnableWindow(g->btn_primary, !g->busy_task ? TRUE : FALSE);
   }
+  InvalidateRect(g->btn_primary, NULL, FALSE);
 
   ShowWindow(g->btn_update, SW_HIDE);
   ShowWindow(g->btn_open_dir, SW_HIDE);
@@ -939,62 +1189,119 @@ void populate_list(const std::string& preferred_id = "") {
     }
   }
 
+  update_tab_labels();
+
   const std::string cat = current_category_filter();
   const std::wstring q = current_query_lower();
 
-  SendMessageW(g->list_box, WM_SETREDRAW, FALSE, 0);
-  SendMessageW(g->list_box, LB_RESETCONTENT, 0, 0);
+  g->rows.clear();
+  g->hover_row = -1;
 
-  HDC dc = GetDC(g->list_box);
-  HGDIOBJ old_font = SelectObject(dc, g->font);
-  int max_extent = 0;
-  int select_row = -1;
-
-  auto measure_item = [&](const std::wstring& txt) {
-    SIZE sz = {};
-    if (GetTextExtentPoint32W(dc, txt.c_str(), static_cast<int>(txt.size()), &sz)) {
-      if (sz.cx + g->px(24) > max_extent)
-        max_extent = sz.cx + g->px(24);
+  auto is_known_type = [](const std::string& t) {
+    for (size_t c = 1; c < std::size(kCategories); ++c) {
+      if (t == kCategories[c].type)
+        return true;
     }
+    return false;
   };
 
   if (g->mode == ViewMode::kInstalled) {
+    std::vector<size_t> matched;
     for (size_t i = 0; i < g->plugins.size(); ++i) {
-      const auto& p = g->plugins[i];
-      if (!matches_installed_filter(p, cat, q))
-        continue;
-      const std::wstring text = installed_list_label(p);
-      measure_item(text);
-      const int row = static_cast<int>(SendMessageW(g->list_box, LB_ADDSTRING, 0, (LPARAM)text.c_str()));
-      if (row >= 0) {
-        SendMessageW(g->list_box, LB_SETITEMDATA, row, static_cast<LPARAM>(i));
-        if (p.id == keep_id && select_row < 0)
-          select_row = row;
+      if (matches_installed_filter(g->plugins[i], cat, q))
+        matched.push_back(i);
+    }
+    if (!cat.empty()) {
+      for (size_t idx : matched)
+        g->rows.push_back({ListRow::Kind::kInstalled, idx, L"", 0});
+    } else {
+      for (size_t c = 1; c < std::size(kCategories); ++c) {
+        std::vector<size_t> grp;
+        for (size_t idx : matched) {
+          if (g->plugins[idx].type == kCategories[c].type)
+            grp.push_back(idx);
+        }
+        if (!grp.empty()) {
+          g->rows.push_back({ListRow::Kind::kHeader, 0, kCategories[c].label,
+                             static_cast<int>(grp.size())});
+          for (size_t idx : grp)
+            g->rows.push_back({ListRow::Kind::kInstalled, idx, L"", 0});
+        }
+      }
+      std::vector<size_t> others;
+      for (size_t idx : matched) {
+        if (!is_known_type(g->plugins[idx].type))
+          others.push_back(idx);
+      }
+      if (!others.empty()) {
+        g->rows.push_back({ListRow::Kind::kHeader, 0, L"其他",
+                           static_cast<int>(others.size())});
+        for (size_t idx : others)
+          g->rows.push_back({ListRow::Kind::kInstalled, idx, L"", 0});
       }
     }
   } else {
+    std::vector<size_t> matched;
     for (size_t i = 0; i < g->registry.plugins.size(); ++i) {
-      const auto& e = g->registry.plugins[i];
-      if (!matches_market_filter(e, cat, q))
-        continue;
-      const std::wstring text = market_list_label(e);
-      measure_item(text);
-      const int row = static_cast<int>(SendMessageW(g->list_box, LB_ADDSTRING, 0, (LPARAM)text.c_str()));
-      if (row >= 0) {
-        SendMessageW(g->list_box, LB_SETITEMDATA, row, static_cast<LPARAM>(i));
-        if (e.id == keep_id && select_row < 0)
-          select_row = row;
+      if (matches_market_filter(g->registry.plugins[i], cat, q))
+        matched.push_back(i);
+    }
+    if (!cat.empty()) {
+      for (size_t idx : matched)
+        g->rows.push_back({ListRow::Kind::kMarket, idx, L"", 0});
+    } else {
+      for (size_t c = 1; c < std::size(kCategories); ++c) {
+        std::vector<size_t> grp;
+        for (size_t idx : matched) {
+          if (g->registry.plugins[idx].type == kCategories[c].type)
+            grp.push_back(idx);
+        }
+        if (!grp.empty()) {
+          g->rows.push_back({ListRow::Kind::kHeader, 0, kCategories[c].label,
+                             static_cast<int>(grp.size())});
+          for (size_t idx : grp)
+            g->rows.push_back({ListRow::Kind::kMarket, idx, L"", 0});
+        }
+      }
+      std::vector<size_t> others;
+      for (size_t idx : matched) {
+        if (!is_known_type(g->registry.plugins[idx].type))
+          others.push_back(idx);
+      }
+      if (!others.empty()) {
+        g->rows.push_back({ListRow::Kind::kHeader, 0, L"其他",
+                           static_cast<int>(others.size())});
+        for (size_t idx : others)
+          g->rows.push_back({ListRow::Kind::kMarket, idx, L"", 0});
       }
     }
   }
 
-  SelectObject(dc, old_font);
-  ReleaseDC(g->list_box, dc);
+  SendMessageW(g->list_box, WM_SETREDRAW, FALSE, 0);
+  SendMessageW(g->list_box, LB_RESETCONTENT, 0, 0);
 
-  SendMessageW(g->list_box, LB_SETHORIZONTALEXTENT, max_extent, 0);
-  const int total_rows = static_cast<int>(SendMessageW(g->list_box, LB_GETCOUNT, 0, 0));
-  if (select_row < 0 && total_rows > 0)
-    select_row = 0;
+  int select_row = -1;
+  int first_item_row = -1;
+  for (size_t r = 0; r < g->rows.size(); ++r) {
+    const int added = static_cast<int>(
+        SendMessageW(g->list_box, LB_ADDSTRING, 0, static_cast<LPARAM>(r)));
+    if (added < 0)
+      continue;
+    const auto& row = g->rows[r];
+    if (row.kind != ListRow::Kind::kHeader) {
+      if (first_item_row < 0)
+        first_item_row = added;
+      const std::string& row_id = (row.kind == ListRow::Kind::kInstalled)
+                                      ? g->plugins[row.index].id
+                                      : g->registry.plugins[row.index].id;
+      if (!keep_id.empty() && row_id == keep_id && select_row < 0)
+        select_row = added;
+    }
+  }
+
+  if (select_row < 0)
+    select_row = first_item_row;
+  g->last_selected_row = select_row;
   if (select_row >= 0)
     SendMessageW(g->list_box, LB_SETCURSEL, select_row, 0);
 
@@ -1011,10 +1318,10 @@ void refresh_installed_data(const std::string& preferred_id = "") {
 
 void switch_mode(ViewMode target, const std::string& preferred_id = "") {
   g->mode = target;
-  Button_SetCheck(g->mode_installed_btn,
-                  target == ViewMode::kInstalled ? BST_CHECKED : BST_UNCHECKED);
-  Button_SetCheck(g->mode_market_btn,
-                  target == ViewMode::kMarket ? BST_CHECKED : BST_UNCHECKED);
+  if (g->mode_installed_btn)
+    InvalidateRect(g->mode_installed_btn, NULL, FALSE);
+  if (g->mode_market_btn)
+    InvalidateRect(g->mode_market_btn, NULL, FALSE);
   populate_list(preferred_id);
 }
 
@@ -1225,11 +1532,11 @@ void choose_local_file() {
   OPENFILENAMEW ofn = {sizeof(ofn)};
   ofn.hwndOwner = g->hwnd;
   ofn.lpstrFilter =
-      L"Nova 插件包（*.novaplugin;*.zip;manifest.yaml）\0"
-      L"*.novaplugin;*.zip;manifest.yaml\0所有文件（*.*）\0*.*\0";
+      L"Nova 插件包与词库（*.novaplugin;*.zip;*.scel;*.dict.yaml;*.tsv;*.txt;manifest.yaml）\0"
+      L"*.novaplugin;*.zip;*.scel;*.dict.yaml;*.yaml;*.tsv;*.txt;manifest.yaml\0所有文件（*.*）\0*.*\0";
   ofn.lpstrFile = file;
   ofn.nMaxFile = static_cast<DWORD>(std::size(file));
-  ofn.lpstrTitle = L"导入本地 Nova 插件包";
+  ofn.lpstrTitle = L"导入本地插件包或词库";
   ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER;
   if (GetOpenFileNameW(&ofn))
     start_local_import(file);
@@ -1463,24 +1770,379 @@ void show_source_settings_dialog() {
   }
 }
 
+// MARK: - 自绘控件与主题绘制
+
+void fill_round_rect(HDC dc,
+                     const RECT& rc,
+                     int radius,
+                     COLORREF fill,
+                     COLORREF border,
+                     bool draw_border) {
+  HBRUSH br = CreateSolidBrush(fill);
+  HPEN pen = draw_border ? CreatePen(PS_SOLID, 1, border)
+                         : static_cast<HPEN>(GetStockObject(NULL_PEN));
+  HGDIOBJ old_br = SelectObject(dc, br);
+  HGDIOBJ old_pen = SelectObject(dc, pen);
+  RoundRect(dc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
+  SelectObject(dc, old_br);
+  SelectObject(dc, old_pen);
+  DeleteObject(br);
+  if (draw_border)
+    DeleteObject(pen);
+}
+
+int measure_pill_width(HDC dc, HFONT font, const std::wstring& text) {
+  HGDIOBJ old = SelectObject(dc, font);
+  SIZE sz = {};
+  GetTextExtentPoint32W(dc, text.c_str(), static_cast<int>(text.size()), &sz);
+  SelectObject(dc, old);
+  return sz.cx + g->px(14);
+}
+
+int draw_pill(HDC dc, int x, int y, int h, const BadgeSpec& badge, HFONT font) {
+  const int pw = measure_pill_width(dc, font, badge.text);
+  RECT rc = {x, y, x + pw, y + h};
+  fill_round_rect(dc, rc, h, badge.bg, badge.bg, false);
+  HGDIOBJ old = SelectObject(dc, font);
+  SetBkMode(dc, TRANSPARENT);
+  SetTextColor(dc, badge.fg);
+  DrawTextW(dc, badge.text.c_str(), -1, &rc,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+  SelectObject(dc, old);
+  return pw;
+}
+
+void draw_list_item(const DRAWITEMSTRUCT* dis) {
+  if (!g || !dis || dis->itemID == static_cast<UINT>(-1))
+    return;
+  const size_t idx = static_cast<size_t>(dis->itemID);
+  if (idx >= g->rows.size())
+    return;
+
+  const RECT& r = dis->rcItem;
+  const int rw = r.right - r.left;
+  const int rh = r.bottom - r.top;
+  if (rw <= 0 || rh <= 0)
+    return;
+
+  // 双缓冲绘制，避免滚动或悬停闪烁
+  HDC mem = CreateCompatibleDC(dis->hDC);
+  HBITMAP bmp = CreateCompatibleBitmap(dis->hDC, rw, rh);
+  HGDIOBJ old_bmp = SelectObject(mem, bmp);
+
+  RECT local = {0, 0, rw, rh};
+  FillRect(mem, &local, g->br_sidebar);
+  SetBkMode(mem, TRANSPARENT);
+
+  const ListRow& row = g->rows[idx];
+  if (row.kind == ListRow::Kind::kHeader) {
+    HGDIOBJ old_f = SelectObject(mem, g->small_bold);
+    SetTextColor(mem, g->pal.text_muted);
+    RECT tr = {g->px(14), g->px(6), rw - g->px(44), rh - g->px(2)};
+    DrawTextW(mem, row.header_title.c_str(), -1, &tr,
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+
+    const std::wstring cnt = std::to_wstring(row.header_count);
+    RECT cr = {rw - g->px(42), g->px(6), rw - g->px(14), rh - g->px(2)};
+    DrawTextW(mem, cnt.c_str(), -1, &cr,
+              DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+    HPEN pen = CreatePen(PS_SOLID, 1, g->pal.divider);
+    HGDIOBJ old_p = SelectObject(mem, pen);
+    MoveToEx(mem, g->px(12), rh - 1, NULL);
+    LineTo(mem, rw - g->px(12), rh - 1);
+    SelectObject(mem, old_p);
+    DeleteObject(pen);
+    SelectObject(mem, old_f);
+  } else {
+    const bool selected = (dis->itemState & ODS_SELECTED) != 0;
+    const bool hovered = !selected && static_cast<int>(idx) == g->hover_row;
+
+    RECT card = {g->px(8), g->px(2), rw - g->px(8), rh - g->px(2)};
+    if (selected) {
+      fill_round_rect(mem, card, g->px(8), g->pal.sel_bg, g->pal.sel_border, true);
+      RECT bar = {card.left + g->px(2), card.top + g->px(9),
+                  card.left + g->px(5), card.bottom - g->px(9)};
+      fill_round_rect(mem, bar, g->px(3), g->pal.accent, g->pal.accent, false);
+    } else if (hovered) {
+      fill_round_rect(mem, card, g->px(8), g->pal.hover_bg, g->pal.hover_bg, false);
+    }
+
+    std::wstring title;
+    std::wstring subtitle;
+    std::optional<BadgeSpec> badge;
+
+    if (row.kind == ListRow::Kind::kInstalled && row.index < g->plugins.size()) {
+      const auto& p = g->plugins[row.index];
+      title = w(p.name);
+      badge = installed_status_badge(p);
+      std::wstring ver = p.version.empty() ? L"" : (L"v" + w(p.version));
+      std::wstring src = p.builtin ? L"内置" : (p.overrides ? L"覆盖内置" : L"用户安装");
+      subtitle = ver.empty() ? src : (ver + L" · " + src);
+      if (!p.description.empty())
+        subtitle += L" · " + w(p.description);
+    } else if (row.kind == ListRow::Kind::kMarket && row.index < g->registry.plugins.size()) {
+      const auto& e = g->registry.plugins[row.index];
+      title = w(e.name);
+      badge = market_status_badge(e);
+      if (!e.version.empty())
+        subtitle = L"v" + w(e.version);
+      if (!e.description.empty()) {
+        if (!subtitle.empty())
+          subtitle += L" · ";
+        subtitle += w(e.description);
+      } else if (!e.author.empty()) {
+        if (!subtitle.empty())
+          subtitle += L" · ";
+        subtitle += w(e.author);
+      }
+    }
+
+    int badge_w = 0;
+    const int pill_h = g->px(18);
+    if (badge) {
+      badge_w = measure_pill_width(mem, g->small_bold, badge->text);
+      draw_pill(mem, card.right - g->px(10) - badge_w, card.top + g->px(7),
+                pill_h, *badge, g->small_bold);
+    }
+
+    const int text_left = card.left + g->px(12);
+    const int title_right = badge ? (card.right - g->px(16) - badge_w)
+                                  : (card.right - g->px(10));
+    HGDIOBJ old_f = SelectObject(mem, g->bold);
+    SetTextColor(mem, g->pal.text_primary);
+    RECT tr = {text_left, card.top + g->px(6), (std::max)(text_left, title_right),
+               card.top + g->px(26)};
+    DrawTextW(mem, title.c_str(), -1, &tr,
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+
+    SelectObject(mem, g->small_font);
+    SetTextColor(mem, g->pal.text_muted);
+    RECT sr = {text_left, card.top + g->px(26), card.right - g->px(10),
+               card.bottom - g->px(5)};
+    DrawTextW(mem, subtitle.c_str(), -1, &sr,
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    SelectObject(mem, old_f);
+  }
+
+  BitBlt(dis->hDC, r.left, r.top, rw, rh, mem, 0, 0, SRCCOPY);
+  SelectObject(mem, old_bmp);
+  DeleteObject(bmp);
+  DeleteDC(mem);
+}
+
+void draw_owner_button(const DRAWITEMSTRUCT* dis) {
+  if (!g || !dis)
+    return;
+  const RECT& rc = dis->rcItem;
+  const int id = static_cast<int>(dis->CtlID);
+  const bool disabled = (dis->itemState & ODS_DISABLED) != 0;
+  const bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+
+  wchar_t buf[128] = {};
+  GetWindowTextW(dis->hwndItem, buf, static_cast<int>(std::size(buf)));
+
+  const bool is_tab = (id == IDC_MODE_INSTALLED || id == IDC_MODE_MARKET);
+  FillRect(dis->hDC, &rc, is_tab ? g->br_header : g->br_content);
+  SetBkMode(dis->hDC, TRANSPARENT);
+
+  if (is_tab) {
+    const bool active =
+        (id == IDC_MODE_INSTALLED && g->mode == ViewMode::kInstalled) ||
+        (id == IDC_MODE_MARKET && g->mode == ViewMode::kMarket);
+    const COLORREF bg = active ? g->pal.tab_active_bg : g->pal.tab_idle_bg;
+    fill_round_rect(dis->hDC, rc, g->px(7), bg, g->pal.tab_active_border, active);
+    if (active) {
+      RECT ind = {rc.left + g->px(16), rc.bottom - g->px(3),
+                  rc.right - g->px(16), rc.bottom - 1};
+      fill_round_rect(dis->hDC, ind, g->px(2), g->pal.accent, g->pal.accent, false);
+    }
+    HGDIOBJ old_f = SelectObject(dis->hDC, active ? g->bold : g->font);
+    SetTextColor(dis->hDC, active ? g->pal.text_primary : g->pal.text_secondary);
+    RECT tr = rc;
+    DrawTextW(dis->hDC, buf, -1, &tr,
+              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SelectObject(dis->hDC, old_f);
+    return;
+  }
+
+  // 主操作按钮（IDC_BTN_PRIMARY）：蓝色强调圆角按钮
+  COLORREF bg = disabled ? g->pal.tab_idle_bg
+                         : (pressed ? g->pal.accent_hover : g->pal.accent);
+  COLORREF fg = disabled ? g->pal.text_muted : g->pal.accent_text;
+  fill_round_rect(dis->hDC, rc, g->px(7), bg, bg, false);
+  HGDIOBJ old_f = SelectObject(dis->hDC, g->bold);
+  SetTextColor(dis->hDC, fg);
+  RECT tr = rc;
+  DrawTextW(dis->hDC, buf, -1, &tr,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+  SelectObject(dis->hDC, old_f);
+}
+
+void paint_main_window(HWND hwnd) {
+  PAINTSTRUCT ps;
+  HDC dc = BeginPaint(hwnd, &ps);
+  if (!g) {
+    EndPaint(hwnd, &ps);
+    return;
+  }
+  RECT cr = {};
+  GetClientRect(hwnd, &cr);
+  const int cw = cr.right - cr.left;
+  const int ch = cr.bottom - cr.top;
+
+  // 1. 三分区浅色/深色层级背景
+  RECT top_rc = {0, 0, cw, g->header_bottom_y};
+  FillRect(dc, &top_rc, g->br_header);
+
+  RECT left_rc = {0, g->header_bottom_y + 1, g->sidebar_right_x, ch};
+  FillRect(dc, &left_rc, g->br_sidebar);
+
+  RECT right_rc = {g->sidebar_right_x + 1, g->header_bottom_y + 1, cw, ch};
+  FillRect(dc, &right_rc, g->br_content);
+
+  // 2. 细腻 1px 分割线
+  HPEN div_pen = CreatePen(PS_SOLID, 1, g->pal.divider);
+  HGDIOBJ old_pen = SelectObject(dc, div_pen);
+  MoveToEx(dc, 0, g->header_bottom_y, NULL);
+  LineTo(dc, cw, g->header_bottom_y);
+  MoveToEx(dc, g->sidebar_right_x, g->header_bottom_y, NULL);
+  LineTo(dc, g->sidebar_right_x, ch);
+  MoveToEx(dc, 0, g->left_bottom_y, NULL);
+  LineTo(dc, g->sidebar_right_x, g->left_bottom_y);
+  if (g->status_visible && g->status_sep_rect.right > g->status_sep_rect.left) {
+    MoveToEx(dc, g->status_sep_rect.left, g->status_sep_rect.top, NULL);
+    LineTo(dc, g->status_sep_rect.right, g->status_sep_rect.top);
+  }
+  SelectObject(dc, old_pen);
+  DeleteObject(div_pen);
+
+  // 3. 右侧详情药丸徽章条
+  if (!g->detail_badges.empty() && g->badges_rect.right > g->badges_rect.left) {
+    int bx = g->badges_rect.left;
+    const int by = g->badges_rect.top;
+    const int bh = g->px(20);
+    for (const auto& b : g->detail_badges) {
+      const int pw = measure_pill_width(dc, g->small_bold, b.text);
+      if (bx + pw > g->badges_rect.right)
+        break;
+      draw_pill(dc, bx, by, bh, b, g->small_bold);
+      bx += pw + g->px(6);
+    }
+  }
+
+  // 4. README 柔和圆角卡片底框
+  if (g->readme_frame_rect.right > g->readme_frame_rect.left &&
+      g->readme_frame_rect.bottom > g->readme_frame_rect.top) {
+    fill_round_rect(dc, g->readme_frame_rect, g->px(8), g->pal.card_bg,
+                    g->pal.divider, true);
+  }
+
+  EndPaint(hwnd, &ps);
+}
+
+LRESULT CALLBACK list_hover_subclass_proc(HWND hwnd,
+                                          UINT msg,
+                                          WPARAM wp,
+                                          LPARAM lp,
+                                          UINT_PTR,
+                                          DWORD_PTR) {
+  if (g && msg == WM_MOUSEMOVE) {
+    const int x = GET_X_LPARAM(lp);
+    const int y = GET_Y_LPARAM(lp);
+    const DWORD hit = static_cast<DWORD>(
+        SendMessageW(hwnd, LB_ITEMFROMPOINT, 0, MAKELPARAM(x, y)));
+    int next_hover = (HIWORD(hit) == 0) ? static_cast<int>(LOWORD(hit)) : -1;
+    if (next_hover >= 0 &&
+        (static_cast<size_t>(next_hover) >= g->rows.size() ||
+         g->rows[static_cast<size_t>(next_hover)].kind == ListRow::Kind::kHeader)) {
+      next_hover = -1;
+    }
+    if (next_hover != g->hover_row) {
+      const int prev = g->hover_row;
+      g->hover_row = next_hover;
+      RECT rc = {};
+      if (prev >= 0 && SendMessageW(hwnd, LB_GETITEMRECT, prev, (LPARAM)&rc) != LB_ERR)
+        InvalidateRect(hwnd, &rc, FALSE);
+      if (next_hover >= 0 &&
+          SendMessageW(hwnd, LB_GETITEMRECT, next_hover, (LPARAM)&rc) != LB_ERR)
+        InvalidateRect(hwnd, &rc, FALSE);
+      TRACKMOUSEEVENT tme = {sizeof(tme), TME_LEAVE, hwnd, 0};
+      TrackMouseEvent(&tme);
+    }
+  } else if (g && msg == WM_MOUSELEAVE) {
+    if (g->hover_row >= 0) {
+      const int prev = g->hover_row;
+      g->hover_row = -1;
+      RECT rc = {};
+      if (SendMessageW(hwnd, LB_GETITEMRECT, prev, (LPARAM)&rc) != LB_ERR)
+        InvalidateRect(hwnd, &rc, FALSE);
+    }
+  }
+  return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+void handle_list_selchange() {
+  if (!g || !g->list_box)
+    return;
+  int sel = static_cast<int>(SendMessageW(g->list_box, LB_GETCURSEL, 0, 0));
+  if (sel < 0 || static_cast<size_t>(sel) >= g->rows.size())
+    return;
+  if (g->rows[static_cast<size_t>(sel)].kind == ListRow::Kind::kHeader) {
+    // 跳过分类标题行：向上移动时找前一项，向下或首次点击时找后一项
+    const int dir = (g->last_selected_row >= 0 && sel < g->last_selected_row) ? -1 : 1;
+    int target = sel + dir;
+    while (target >= 0 && static_cast<size_t>(target) < g->rows.size() &&
+           g->rows[static_cast<size_t>(target)].kind == ListRow::Kind::kHeader) {
+      target += dir;
+    }
+    if (target < 0 || static_cast<size_t>(target) >= g->rows.size()) {
+      target = g->last_selected_row;
+    }
+    if (target >= 0 && static_cast<size_t>(target) < g->rows.size() &&
+        g->rows[static_cast<size_t>(target)].kind != ListRow::Kind::kHeader) {
+      g->last_selected_row = target;
+      SendMessageW(g->list_box, LB_SETCURSEL, target, 0);
+      update_details();
+    }
+    return;
+  }
+  g->last_selected_row = sel;
+  update_details();
+}
+
 // MARK: - 字体与主窗口创建
 
 void recreate_fonts(int dpi) {
-  if (g->font)
-    DeleteObject(g->font);
-  if (g->bold)
-    DeleteObject(g->bold);
-  if (g->title_font)
-    DeleteObject(g->title_font);
+  auto del = [](HFONT& f) {
+    if (f) {
+      DeleteObject(f);
+      f = NULL;
+    }
+  };
+  del(g->font);
+  del(g->bold);
+  del(g->small_font);
+  del(g->small_bold);
+  del(g->title_font);
 
   LOGFONTW lf = {};
   lf.lfHeight = -MulDiv(9, dpi, 72);
   lf.lfQuality = CLEARTYPE_QUALITY;
   wcscpy_s(lf.lfFaceName, L"Microsoft YaHei UI");
   g->font = CreateFontIndirectW(&lf);
-  lf.lfWeight = FW_BOLD;
+
+  lf.lfWeight = FW_SEMIBOLD;
   g->bold = CreateFontIndirectW(&lf);
-  lf.lfHeight = -MulDiv(12, dpi, 72);
+
+  lf.lfWeight = FW_NORMAL;
+  lf.lfHeight = -MulDiv(8, dpi, 72);
+  g->small_font = CreateFontIndirectW(&lf);
+
+  lf.lfWeight = FW_SEMIBOLD;
+  g->small_bold = CreateFontIndirectW(&lf);
+
+  lf.lfHeight = -MulDiv(14, dpi, 72);
   g->title_font = CreateFontIndirectW(&lf);
 }
 
@@ -1490,12 +2152,18 @@ void apply_fonts_to_all() {
   const HWND normal_ctrls[] = {
       g->mode_installed_btn, g->mode_market_btn, g->category_combo,
       g->search_edit, g->refresh_btn, g->source_btn, g->import_btn,
-      g->list_box, g->desc_lbl, g->meta_lbl, g->problems_lbl,
-      g->status_edit, g->btn_primary, g->btn_update, g->btn_open_dir,
+      g->list_box, g->desc_lbl, g->btn_primary, g->btn_update, g->btn_open_dir,
       g->btn_homepage, g->btn_uninstall, g->readme_edit};
   for (HWND c : normal_ctrls) {
     if (c)
       SendMessageW(c, WM_SETFONT, (WPARAM)g->font, TRUE);
+  }
+  const HWND small_ctrls[] = {
+      g->meta_lbl, g->problems_lbl, g->status_edit,
+      g->open_plugins_dir_btn, g->drop_hint_lbl};
+  for (HWND c : small_ctrls) {
+    if (c)
+      SendMessageW(c, WM_SETFONT, (WPARAM)g->small_font, TRUE);
   }
   if (g->title_lbl)
     SendMessageW(g->title_lbl, WM_SETFONT, (WPARAM)g->title_font, TRUE);
@@ -1509,20 +2177,19 @@ void apply_fonts_to_all() {
     if (sc.value_lbl)
       SendMessageW(sc.value_lbl, WM_SETFONT, (WPARAM)g->font, TRUE);
     if (sc.hint_lbl)
-      SendMessageW(sc.hint_lbl, WM_SETFONT, (WPARAM)g->font, TRUE);
+      SendMessageW(sc.hint_lbl, WM_SETFONT, (WPARAM)g->small_font, TRUE);
   }
 }
 
 void build_controls() {
   g->mode_installed_btn = create_ctrl(
       L"BUTTON", L"已安装",
-      BS_AUTORADIOBUTTON | BS_PUSHLIKE | WS_TABSTOP | WS_GROUP,
+      BS_OWNERDRAW | WS_TABSTOP | WS_GROUP,
       IDC_MODE_INSTALLED);
   g->mode_market_btn = create_ctrl(
       L"BUTTON", L"插件市场",
-      BS_AUTORADIOBUTTON | BS_PUSHLIKE | WS_TABSTOP,
+      BS_OWNERDRAW | WS_TABSTOP,
       IDC_MODE_MARKET);
-  Button_SetCheck(g->mode_installed_btn, BST_CHECKED);
 
   g->category_combo = create_ctrl(
       WC_COMBOBOXW, L"",
@@ -1534,31 +2201,39 @@ void build_controls() {
 
   g->search_edit = create_ctrl(
       L"EDIT", L"",
-      ES_AUTOHSCROLL | WS_TABSTOP | WS_BORDER,
-      IDC_SEARCH);
+      ES_AUTOHSCROLL | WS_TABSTOP,
+      IDC_SEARCH, NULL, WS_EX_CLIENTEDGE);
   SendMessageW(g->search_edit, EM_SETCUEBANNER, TRUE,
-               (LPARAM)L"搜索插件名称、ID 或说明…");
+               (LPARAM)L"搜索插件名称、ID、说明或作者…");
 
   g->refresh_btn = create_ctrl(L"BUTTON", L"刷新市场",
                                BS_PUSHBUTTON | WS_TABSTOP, IDC_REFRESH_MARKET);
   g->source_btn = create_ctrl(L"BUTTON", L"源设置…",
                               BS_PUSHBUTTON | WS_TABSTOP, IDC_SOURCE_SETTINGS);
-  g->import_btn = create_ctrl(L"BUTTON", L"导入本地包…",
+  g->import_btn = create_ctrl(L"BUTTON", L"导入插件/词库…",
                               BS_PUSHBUTTON | WS_TABSTOP, IDC_IMPORT_LOCAL);
 
   g->list_box = create_ctrl(
       L"LISTBOX", L"",
-      LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_HSCROLL | WS_BORDER | WS_TABSTOP,
+      LBS_OWNERDRAWVARIABLE | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP,
       IDC_LIST);
+  SetWindowSubclass(g->list_box, list_hover_subclass_proc, 1, 0);
+
+  g->open_plugins_dir_btn = create_ctrl(
+      L"BUTTON", L"打开插件文件夹",
+      BS_PUSHBUTTON | WS_TABSTOP, IDC_OPEN_PLUGINS_DIR, g->small_font);
+  g->drop_hint_lbl = create_ctrl(
+      L"STATIC", L"支持拖入 .novaplugin",
+      SS_RIGHT | SS_NOPREFIX | SS_ENDELLIPSIS, 0, g->small_font);
 
   g->title_lbl = create_ctrl(L"STATIC", L"Nova 插件中心",
                              SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, 0, g->title_font);
   g->desc_lbl = create_ctrl(L"STATIC", L"", SS_LEFT | SS_NOPREFIX);
-  g->meta_lbl = create_ctrl(L"STATIC", L"", SS_LEFT | SS_NOPREFIX);
-  g->problems_lbl = create_ctrl(L"STATIC", L"", SS_LEFT | SS_NOPREFIX);
+  g->meta_lbl = create_ctrl(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, 0, g->small_font);
+  g->problems_lbl = create_ctrl(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, 0, g->small_font);
 
   g->btn_primary = create_ctrl(L"BUTTON", L"启用插件",
-                               BS_PUSHBUTTON | WS_TABSTOP, IDC_BTN_PRIMARY);
+                               BS_OWNERDRAW | WS_TABSTOP, IDC_BTN_PRIMARY);
   g->btn_update = create_ctrl(L"BUTTON", L"更新",
                               BS_PUSHBUTTON | WS_TABSTOP, IDC_BTN_UPDATE);
   ShowWindow(g->btn_update, SW_HIDE);
@@ -1570,9 +2245,10 @@ void build_controls() {
                                  BS_PUSHBUTTON | WS_TABSTOP, IDC_BTN_UNINSTALL);
 
   g->status_edit = create_ctrl(
-      L"EDIT", L"准备就绪。支持拖放 .novaplugin 文件直接导入。",
-      ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_BORDER,
-      IDC_STATUS);
+      L"EDIT", L"",
+      ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
+      IDC_STATUS, g->small_font);
+  ShowWindow(g->status_edit, SW_HIDE);
 
   g->settings_hdr = create_ctrl(L"STATIC", L"插件设置",
                                 SS_LEFT | SS_NOPREFIX, 0, g->bold);
@@ -1580,19 +2256,62 @@ void build_controls() {
 
   g->readme_edit = create_ctrl(
       L"EDIT", L"",
-      ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_BORDER | WS_TABSTOP,
+      ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP,
       IDC_README);
+  SendMessageW(g->readme_edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
+               MAKELPARAM(g->px(6), g->px(6)));
 
+  apply_theme();
   DragAcceptFiles(g->hwnd, TRUE);
   refresh_installed_data();
 }
 
 LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   switch (msg) {
+    case WM_ERASEBKGND:
+      return 1;
+    case WM_PAINT:
+      paint_main_window(hwnd);
+      return 0;
+    case WM_MEASUREITEM: {
+      auto* mis = reinterpret_cast<MEASUREITEMSTRUCT*>(lp);
+      if (g && mis && mis->CtlID == IDC_LIST) {
+        const size_t idx = static_cast<size_t>(mis->itemID);
+        if (idx < g->rows.size() && g->rows[idx].kind == ListRow::Kind::kHeader) {
+          mis->itemHeight = g->px(28);
+        } else {
+          mis->itemHeight = g->px(54);
+        }
+        return TRUE;
+      }
+      break;
+    }
+    case WM_DRAWITEM: {
+      auto* dis = reinterpret_cast<DRAWITEMSTRUCT*>(lp);
+      if (g && dis) {
+        if (dis->CtlID == IDC_LIST) {
+          draw_list_item(dis);
+          return TRUE;
+        }
+        if (dis->CtlID == IDC_MODE_INSTALLED || dis->CtlID == IDC_MODE_MARKET ||
+            dis->CtlID == IDC_BTN_PRIMARY) {
+          draw_owner_button(dis);
+          return TRUE;
+        }
+      }
+      break;
+    }
+    case WM_SETTINGCHANGE: {
+      if (g && lp && wcscmp(reinterpret_cast<const wchar_t*>(lp), L"ImmersiveColorSet") == 0) {
+        apply_theme();
+        update_details();
+      }
+      break;
+    }
     case WM_GETMINMAXINFO: {
       if (g) {
         auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
-        RECT r = {0, 0, g->px(780), g->px(500)};
+        RECT r = {0, 0, g->px(840), g->px(540)};
         AdjustWindowRectEx(&r, WS_OVERLAPPEDWINDOW, FALSE, 0);
         mmi->ptMinTrackSize.x = r.right - r.left;
         mmi->ptMinTrackSize.y = r.bottom - r.top;
@@ -1611,6 +2330,7 @@ LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                        suggested->bottom - suggested->top,
                        SWP_NOZORDER | SWP_NOACTIVATE);
         }
+        populate_list();
         layout();
       }
       return 0;
@@ -1669,7 +2389,7 @@ LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
       }
       if (id == IDC_LIST && code == LBN_SELCHANGE) {
-        update_details();
+        handle_list_selchange();
         return 0;
       }
       if (id >= IDC_SETTING_BASE &&
@@ -1709,6 +2429,11 @@ LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         show_source_settings_dialog();
       } else if (id == IDC_IMPORT_LOCAL) {
         choose_local_file();
+      } else if (id == IDC_OPEN_PLUGINS_DIR) {
+        const auto dir = WeaselUserDataPath() / L"plugins";
+        std::error_code ec;
+        fs::create_directories(dir, ec);
+        ShellExecuteW(NULL, L"open", dir.c_str(), NULL, NULL, SW_SHOWNORMAL);
       } else if (id == IDC_BTN_PRIMARY) {
         if (g->mode == ViewMode::kInstalled) {
           toggle_selected_installed();
@@ -1785,26 +2510,68 @@ LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_NOVA_LOCAL_IMPORTED:
       finish_local_import(reinterpret_cast<nova_store::ImportOutcome*>(lp));
       return 0;
+    case WM_CTLCOLORLISTBOX: {
+      if (g && reinterpret_cast<HWND>(lp) == g->list_box && g->br_sidebar) {
+        HDC dc = reinterpret_cast<HDC>(wp);
+        SetBkColor(dc, g->pal.sidebar_bg);
+        SetTextColor(dc, g->pal.text_primary);
+        return reinterpret_cast<LRESULT>(g->br_sidebar);
+      }
+      break;
+    }
+    case WM_CTLCOLOREDIT: {
+      if (g && reinterpret_cast<HWND>(lp) == g->search_edit && g->br_content) {
+        HDC dc = reinterpret_cast<HDC>(wp);
+        SetBkColor(dc, g->pal.content_bg);
+        SetTextColor(dc, g->pal.text_primary);
+        return reinterpret_cast<LRESULT>(g->br_content);
+      }
+      break;
+    }
+    case WM_CTLCOLORBTN: {
+      if (g && g->br_content) {
+        HDC dc = reinterpret_cast<HDC>(wp);
+        HWND ctrl = reinterpret_cast<HWND>(lp);
+        if (ctrl == g->open_plugins_dir_btn) {
+          SetBkColor(dc, g->pal.sidebar_bg);
+          return reinterpret_cast<LRESULT>(g->br_sidebar);
+        }
+        SetBkColor(dc, g->pal.content_bg);
+        SetTextColor(dc, g->pal.text_primary);
+        return reinterpret_cast<LRESULT>(g->br_content);
+      }
+      break;
+    }
     case WM_CTLCOLORSTATIC: {
       HDC dc = reinterpret_cast<HDC>(wp);
       HWND ctrl = reinterpret_cast<HWND>(lp);
-      if (g && ctrl == g->readme_edit) {
-        SetBkColor(dc, GetSysColor(COLOR_WINDOW));
-        SetTextColor(dc, GetSysColor(COLOR_WINDOWTEXT));
-        return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_WINDOW));
+      if (g && ctrl == g->readme_edit && g->br_card) {
+        SetBkColor(dc, g->pal.card_bg);
+        SetTextColor(dc, g->pal.text_primary);
+        return reinterpret_cast<LRESULT>(g->br_card);
       }
-      if (g && ctrl == g->status_edit) {
-        SetBkColor(dc, GetSysColor(COLOR_WINDOW));
-        SetTextColor(dc, g->status_is_error ? RGB(0xC0, 0x20, 0x20)
-                                            : GetSysColor(COLOR_WINDOWTEXT));
-        return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_WINDOW));
+      if (g && ctrl == g->status_edit && g->br_content) {
+        SetBkColor(dc, g->pal.content_bg);
+        SetTextColor(dc, g->status_is_error ? g->pal.error_text
+                                            : g->pal.text_secondary);
+        return reinterpret_cast<LRESULT>(g->br_content);
+      }
+      if (g && ctrl == g->drop_hint_lbl && g->br_sidebar) {
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, g->pal.text_muted);
+        return reinterpret_cast<LRESULT>(g->br_sidebar);
       }
       SetBkMode(dc, TRANSPARENT);
       if (g && ctrl == g->problems_lbl)
-        SetTextColor(dc, RGB(0xC0, 0x20, 0x20));
+        SetTextColor(dc, g->pal.error_text);
+      else if (g && (ctrl == g->meta_lbl))
+        SetTextColor(dc, g->pal.text_muted);
+      else if (g && g->br_content)
+        SetTextColor(dc, g->pal.text_primary);
       else
         SetTextColor(dc, GetSysColor(COLOR_WINDOWTEXT));
-      return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_BTNFACE));
+      return reinterpret_cast<LRESULT>(
+          (g && g->br_content) ? g->br_content : GetSysColorBrush(COLOR_BTNFACE));
     }
     case WM_CLOSE: {
       if (g && g->busy_task) {
@@ -1903,8 +2670,8 @@ int RunApp(const std::wstring& initial_import_path) {
   }
   recreate_fonts(g->dpi);
 
-  RECT r = {0, 0, g->px(960), g->px(640)};
-  const DWORD style = WS_OVERLAPPEDWINDOW;
+  RECT r = {0, 0, g->px(980), g->px(650)};
+  const DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
   AdjustWindowRectEx(&r, style, FALSE, 0);
   g->hwnd = CreateWindowExW(0, kWindowClass, L"Nova 插件中心", style,
                             CW_USEDEFAULT, CW_USEDEFAULT,
@@ -1915,8 +2682,13 @@ int RunApp(const std::wstring& initial_import_path) {
       DeleteObject(g->font);
     if (g->bold)
       DeleteObject(g->bold);
+    if (g->small_font)
+      DeleteObject(g->small_font);
+    if (g->small_bold)
+      DeleteObject(g->small_bold);
     if (g->title_font)
       DeleteObject(g->title_font);
+    destroy_theme_brushes();
     g = nullptr;
     CloseHandle(mutex);
     return 1;
@@ -1948,8 +2720,13 @@ int RunApp(const std::wstring& initial_import_path) {
     DeleteObject(g->font);
   if (g->bold)
     DeleteObject(g->bold);
+  if (g->small_font)
+    DeleteObject(g->small_font);
+  if (g->small_bold)
+    DeleteObject(g->small_bold);
   if (g->title_font)
     DeleteObject(g->title_font);
+  destroy_theme_brushes();
   g = nullptr;
   CloseHandle(mutex);
   return 0;

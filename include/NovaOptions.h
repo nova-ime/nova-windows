@@ -366,4 +366,64 @@ inline void check_menu(HMENU menu) {
                   MF_BYCOMMAND | (toggle(t) ? MF_CHECKED : MF_UNCHECKED));
 }
 
+// 即时造短语快捷键（仅在预编辑态生效；vk == 0 表示禁用；默认 Ctrl+Alt+P）。
+struct AddPhraseHotkey {
+  UINT vk = 'P';
+  UINT mod = MOD_CONTROL | MOD_ALT;
+  bool enabled() const { return vk != 0 && (mod & (MOD_CONTROL | MOD_ALT)) != 0; }
+};
+
+inline AddPhraseHotkey add_phrase_hotkey() {
+  AddPhraseHotkey hk;
+  HKEY h = NULL;
+  if (RegOpenKeyExW(HKEY_CURRENT_USER, WEASEL_REG_KEY, 0, KEY_READ, &h) == ERROR_SUCCESS) {
+    DWORD v = 0, sz = sizeof(v), type = 0;
+    if (RegQueryValueExW(h, L"AddPhraseHotkeyVk", nullptr, &type, (LPBYTE)&v, &sz) == ERROR_SUCCESS &&
+        type == REG_DWORD) {
+      hk.vk = static_cast<UINT>(v);
+    }
+    sz = sizeof(v);
+    if (RegQueryValueExW(h, L"AddPhraseHotkeyMod", nullptr, &type, (LPBYTE)&v, &sz) == ERROR_SUCCESS &&
+        type == REG_DWORD) {
+      hk.mod = static_cast<UINT>(v);
+    }
+    RegCloseKey(h);
+  }
+  return hk;
+}
+
+inline void set_add_phrase_hotkey(UINT vk, UINT mod) {
+  HKEY h = NULL;
+  if (RegCreateKeyExW(HKEY_CURRENT_USER, WEASEL_REG_KEY, 0, nullptr, 0, KEY_WRITE,
+                      nullptr, &h, nullptr) == ERROR_SUCCESS) {
+    DWORD v1 = vk, v2 = mod;
+    RegSetValueExW(h, L"AddPhraseHotkeyVk", 0, REG_DWORD, (const BYTE*)&v1, sizeof(v1));
+    RegSetValueExW(h, L"AddPhraseHotkeyMod", 0, REG_DWORD, (const BYTE*)&v2, sizeof(v2));
+    RegCloseKey(h);
+  }
+}
+
+inline std::wstring format_add_phrase_hotkey(const AddPhraseHotkey& hk) {
+  if (!hk.enabled())
+    return L"已禁用";
+  std::wstring s;
+  if (hk.mod & MOD_CONTROL)
+    s += L"Ctrl+";
+  if (hk.mod & MOD_ALT)
+    s += L"Alt+";
+  if (hk.mod & MOD_SHIFT)
+    s += L"Shift+";
+  if ((hk.vk >= 'A' && hk.vk <= 'Z') || (hk.vk >= '0' && hk.vk <= '9')) {
+    s.push_back(static_cast<wchar_t>(hk.vk));
+  } else {
+    wchar_t buf[32] = {};
+    UINT sc = MapVirtualKeyW(hk.vk, MAPVK_VK_TO_VSC);
+    if (GetKeyNameTextW(static_cast<LONG>(sc << 16), buf, 32) > 0)
+      s += buf;
+    else
+      s += L"VK(" + std::to_wstring(hk.vk) + L")";
+  }
+  return s;
+}
+
 }  // namespace nova

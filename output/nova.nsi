@@ -1,4 +1,4 @@
-﻿; Nova 的 Windows 安装器。由 nova/package.sh 调用（makensis，在 Mac 上也能跑）。
+﻿; Nova 的 Windows 安装器。由 nova/package.sh 在 Windows 测试机上调用 makensis.exe 打包并验收后再回传。
 ; 和小狼毫原来的 install.nsi 的区别：
 ; - 只装 x64（Windows 10 及以上），装到 Program Files\Nova\nova-<版本>。
 ; - 只带 Nova 方案。方案、Lua、GPT-2 模型和预编译好的词库都在 nova-data\，装进 data\。
@@ -18,7 +18,7 @@
 Unicode true
 
 !ifndef NOVA_VERSION
-!define NOVA_VERSION 1.0.3
+!define NOVA_VERSION 1.0.5.6
 !endif
 
 !define NOVA_ROOT "$INSTDIR\nova-${NOVA_VERSION}"
@@ -246,6 +246,51 @@ Function MigrateLegacy
   CopyFiles /SILENT "$APPDATA\Rime\build\nova*" "$APPDATA\Nova\build"
 FunctionEnd
 
+; 结束所有正在运行的 Nova 进程（含插件中心 NovaPlugins.exe、设置/部署器、服务端），
+; 避免覆盖安装或卸载时触发文件占用导致“无法写入”。
+Function StopNovaProcesses
+  nsExec::Exec '"$SYSDIR\taskkill.exe" /F /T /IM NovaPlugins.exe'
+  Pop $0
+  nsExec::Exec '"$SYSDIR\taskkill.exe" /F /T /IM WeaselDeployer.exe'
+  Pop $0
+  nsExec::Exec '"$SYSDIR\taskkill.exe" /F /T /IM NovaServer.exe'
+  Pop $0
+  nsExec::Exec '"$SYSDIR\taskkill.exe" /F /T /IM WeaselServer.exe'
+  Pop $0
+  nsExec::Exec '"$SYSDIR\taskkill.exe" /F /T /IM rime_deployer.exe'
+  Pop $0
+  Sleep 300
+FunctionEnd
+
+; 卸载区不能直接 Call 安装区函数，提供 un. 前缀版本。
+Function un.StopNovaProcesses
+  nsExec::Exec '"$SYSDIR\taskkill.exe" /F /T /IM NovaPlugins.exe'
+  Pop $0
+  nsExec::Exec '"$SYSDIR\taskkill.exe" /F /T /IM WeaselDeployer.exe'
+  Pop $0
+  nsExec::Exec '"$SYSDIR\taskkill.exe" /F /T /IM NovaServer.exe'
+  Pop $0
+  nsExec::Exec '"$SYSDIR\taskkill.exe" /F /T /IM WeaselServer.exe'
+  Pop $0
+  nsExec::Exec '"$SYSDIR\taskkill.exe" /F /T /IM rime_deployer.exe'
+  Pop $0
+  Sleep 300
+FunctionEnd
+
+; 原子替换二进制文件：若原文件仍被资源管理器（TSF DLL / DefaultIcon 图标缓存）或杀毒软件短暂占用，
+; Windows 允许重命名已映射的 exe/dll；将其改名为 *.old 并登记重启删除，再把新版写入原路径。
+!macro SafeFile fname
+  ${If} ${FileExists} "$INSTDIR\${fname}"
+    Delete "$INSTDIR\${fname}"
+    ${If} ${FileExists} "$INSTDIR\${fname}"
+      System::Call 'kernel32::GetTickCount() i .r0'
+      Rename "$INSTDIR\${fname}" "$INSTDIR\${fname}.$0.old"
+      Delete /REBOOTOK "$INSTDIR\${fname}.$0.old"
+    ${EndIf}
+  ${EndIf}
+  File "${fname}"
+!macroend
+
 ; 停掉正在跑的 Nova，删掉上一个版本的程序目录。
 Function RemoveOld
   ReadRegStr $OldRoot HKLM "${WEASEL_KEY}" "WeaselRoot"
@@ -259,7 +304,8 @@ Function RemoveOld
     ${If} ${FileExists} "$OldRoot\WeaselServer.exe"
       ExecWait '"$OldRoot\WeaselServer.exe" /quit'
     ${EndIf}
-    Sleep 800
+    Sleep 500
+    Call StopNovaProcesses
     ; 同版本原地覆盖时旧名字的文件不会被冲掉，得删；/quit 是异步的，要等进程退出后再删。
     Delete /REBOOTOK "$OldRoot\WeaselServer.exe"
     ; 同一版本重装就原地覆盖：正在被程序加载的 weasel*.dll 删不掉。
@@ -267,6 +313,9 @@ Function RemoveOld
     ${If} $OldRoot != $0
       RMDir /r /REBOOTOK "$OldRoot"
     ${EndIf}
+  ${Else}
+    ; 即使注册表里没有旧记录，也先停掉可能残留的 Nova 进程。
+    Call StopNovaProcesses
   ${EndIf}
 FunctionEnd
 
@@ -283,18 +332,19 @@ Section "Nova"
   StrCpy $INSTDIR "${NOVA_ROOT}"
   SetOverwrite on
   SetOutPath $INSTDIR
+  Delete "$INSTDIR\*.old"
   File "LICENSE.txt"
   File "start_service.bat"
   File "stop_service.bat"
-  File "weasel.dll"
-  File "weaselx64.dll"
-  File "WeaselDeployer.exe"
-  File "NovaPlugins.exe"
-  File "NovaServer.exe"
-  File "WeaselSetup.exe"
+  !insertmacro SafeFile "weasel.dll"
+  !insertmacro SafeFile "weaselx64.dll"
+  !insertmacro SafeFile "WeaselDeployer.exe"
+  !insertmacro SafeFile "NovaPlugins.exe"
+  !insertmacro SafeFile "NovaServer.exe"
+  !insertmacro SafeFile "WeaselSetup.exe"
   File "WeaselLanguageProfile.ps1"
-  File "rime.dll"
-  File "rime_deployer.exe"  ; 设置窗口换辅助码时用它在本机编译词库
+  !insertmacro SafeFile "rime.dll"
+  !insertmacro SafeFile "rime_deployer.exe"  ; 设置窗口换辅助码时用它在本机编译词库
   Delete "$INSTDIR\WinSparkle.dll"  ; 1.0.2 起不再自动更新
 
   SetOutPath $INSTDIR\data
@@ -345,6 +395,8 @@ SectionEnd
 
 Section "Uninstall"
   ExecWait '"$INSTDIR\NovaServer.exe" /quit'
+  Sleep 400
+  Call un.StopNovaProcesses
   ExecWait '"$INSTDIR\WeaselSetup.exe" /u'
 
   DeleteRegKey HKLM "${WEASEL_KEY}"

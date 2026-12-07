@@ -17,7 +17,7 @@ namespace nova_market {
 
 inline constexpr size_t kMaxRegistryBytes = 8ULL * 1024ULL * 1024ULL;          // 8 MB
 inline constexpr uint64_t kMaxPluginBytes = 32ULL * 1024ULL * 1024ULL;         // 32 MB
-inline constexpr uint64_t kMaxModelBytes = 2ULL * 1024ULL * 1024ULL * 1024ULL; // 2 GB
+inline constexpr uint64_t kMaxModelBytes = 4ULL * 1024ULL * 1024ULL * 1024ULL; // 4 GB
 
 // MARK: - 轻量 UTF-8 JSON 解析器
 

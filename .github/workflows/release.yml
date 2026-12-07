@@ -82,6 +82,8 @@ jobs:
 
       - name: Set up pinned deps and build binaries
         shell: cmd
+        env:
+          NOVA_APP_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           call "%NOVA_ROOT%\nova-windows\nova\win-setup\setup.bat"
           if errorlevel 1 exit /b 1
@@ -218,7 +220,7 @@ jobs:
 
           cp nova-schema/nova.schema.yaml nova-schema/default.yaml \
              nova-schema/symbols.yaml nova-schema/symbols.custom.yaml \
-             nova-schema/nova_lexicon.txt nova-schema/nova_quanpin.txt nova-schema/nova_rare.txt \
+             nova-schema/nova_lexicon.txt nova-schema/nova_quanpin.txt nova-schema/nova_rare.txt nova-schema/nova_word_readings.txt \
              .scratch/wanxiang/nova_wx.dict.yaml .scratch/wanxiang/nova_wx_jp.dict.yaml \
              "$D/"
           cp nova-schema/lua/*.lua "$D/lua/"

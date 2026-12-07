@@ -193,7 +193,7 @@ bool Builder::run(const std::wstring& scheme) {
     return true;
   }
 
-  // 辅助码插件（用户导入的优先，有问题时用内置的）：aux.tsv 和写进文件头的名字。
+  // 辅助码插件（用户导入的优先，有问题时用内置的）：codes.tsv 和写进文件头的名字。
   const auto plugin = nova_plugins::find_usable(
       nova_store::builtin_dir(), nova_store::user_dir(), wtou8(scheme), "aux");
   if (!plugin)
@@ -203,7 +203,7 @@ bool Builder::run(const std::wstring& scheme) {
   fs::create_directories(user, ec);
   std::string missing;
   const bool generated = generate(
-      aux_dir() / L"nova_wx.base.txt", plugin->dir / L"aux.tsv", plugin->label,
+      aux_dir() / L"nova_wx.base.txt", plugin->dir / L"codes.tsv", plugin->label,
       user / kSources[0], user / kSources[1], [this](double p) { set(0, p); },
       &missing);
   auto drop_sources = [&] {

@@ -95,6 +95,7 @@ std::vector<std::wstring> lines(const char* text) {
 
 struct Entry {
   std::wstring id, name;
+  std::wstring plugin_path;
   bool dark = true;
   bool user = false;
   bool overrides_builtin = false;
@@ -132,11 +133,12 @@ std::vector<Entry> scan(bool with_user) {
     std::map<std::string, bool> enabled_map;
     for (const auto& kv : nova::plugin_choices())
       enabled_map[wtou8(kv.first)] = kv.second;
+    std::map<std::wstring, std::wstring> valid_plugin_paths;
     const auto builtin = WeaselSharedDataPath() / L"plugins";
     const auto user_plugins = WeaselUserDataPath() / L"plugins";
     for (const auto& p : nova_plugins::scan(builtin, user_plugins)) {
       if (p.type != "theme" || !p.usable() ||
-          !nova_plugins::is_enabled(enabled_map, p.id, p.builtin))
+          !nova_plugins::is_enabled(enabled_map, p.id, p.builtin, p.type))
         continue;
       const std::wstring id = nova_theme::wide(p.id.c_str());
       if (seen.count(id))
@@ -152,12 +154,15 @@ std::vector<Entry> scan(bool with_user) {
         e.name = nova_theme::wide(p.name.c_str());
       if (e.name.empty())
         e.name = e.id;
+      e.plugin_path = yaml.wstring();
       e.dark = is_dark(t);
       e.user = false;
       nova_ui_theme_free(t);
       out.push_back(e);
       seen.insert(id);
+      valid_plugin_paths[id] = e.plugin_path;
     }
+    nova_theme::sync_plugin_theme_paths(valid_plugin_paths);
   }
   return out;
 }
@@ -782,6 +787,7 @@ void save_editor() {
     MessageBoxW(e.hwnd, path.c_str(), L"存不了主题文件", MB_OK | MB_ICONERROR);
     return;
   }
+  nova_theme::clear_plugin_theme_path(e.id);
   // 跟随系统时，存到和主题深浅对应的那一边；否则直接选用它。
   if (nova_theme::selection() == nova_theme::kAuto) {
     if (is_dark(e.theme.get()))
@@ -966,6 +972,11 @@ const Entry* entry_of(const std::wstring& id) {
   return nullptr;
 }
 
+std::wstring plugin_path_of(const std::wstring& id) {
+  const Entry* e = entry_of(id);
+  return e ? e->plugin_path : L"";
+}
+
 // 一侧（浅色或深色）的下拉：同深浅的在前，其余在后。
 void fill_side(HWND combo,
                std::vector<std::wstring>* ids,
@@ -990,6 +1001,12 @@ void refresh_page() {
   Page& p = g_page;
   p.entries = list_themes();
   const std::wstring sel = nova_theme::selection();
+  const std::wstring cur_light = nova_theme::light_id();
+  const std::wstring cur_dark = nova_theme::dark_id();
+  nova_theme::set_selection_path(sel == nova_theme::kAuto ? L""
+                                                          : plugin_path_of(sel));
+  nova_theme::set_light_path(plugin_path_of(cur_light));
+  nova_theme::set_dark_path(plugin_path_of(cur_dark));
   ComboBox_ResetContent(p.theme);
   ComboBox_AddString(p.theme, L"跟随系统");
   int index = 0;
@@ -999,8 +1016,8 @@ void refresh_page() {
       index = (int)i + 1;
   }
   ComboBox_SetCurSel(p.theme, index);
-  fill_side(p.light, &p.light_ids, false, nova_theme::light_id());
-  fill_side(p.dark, &p.dark_ids, true, nova_theme::dark_id());
+  fill_side(p.light, &p.light_ids, false, cur_light);
+  fill_side(p.dark, &p.dark_ids, true, cur_dark);
   const bool automatic = sel == nova_theme::kAuto;
   EnableWindow(p.light, automatic);
   EnableWindow(p.dark, automatic);
@@ -1084,6 +1101,7 @@ void import_theme() {
     message(L"存不了主题文件：" + user_path(id).wstring());
     return;
   }
+  nova_theme::clear_plugin_theme_path(id);
   nova_theme::set_selection(id);
   const size_t skipped = lines(nova_ui_theme_problems(theme.get())).size();
   std::wstring text = L"已导入「" + get(theme.get(), "name") + L"」并选用。";
@@ -1221,10 +1239,14 @@ bool OnCommand(HWND parent, WPARAM wp, LPARAM lp) {
     case IDC_THEME:
       if (code == CBN_SELCHANGE) {
         const int sel = ComboBox_GetCurSel(p.theme);
-        if (sel == 0)
+        if (sel == 0) {
           nova_theme::set_selection(nova_theme::kAuto);
-        else if (sel > 0 && sel <= (int)p.entries.size())
-          nova_theme::set_selection(p.entries[sel - 1].id);
+        } else if (sel > 0 && sel <= (int)p.entries.size()) {
+          const Entry& e = p.entries[sel - 1];
+          if (!e.plugin_path.empty())
+            nova_theme::set_plugin_theme_path(e.id, e.plugin_path);
+          nova_theme::set_selection(e.id, e.plugin_path);
+        }
         message(L"");
         refresh_page();
       }
@@ -1236,10 +1258,14 @@ bool OnCommand(HWND parent, WPARAM wp, LPARAM lp) {
         const auto& ids = light ? p.light_ids : p.dark_ids;
         const int sel = ComboBox_GetCurSel(light ? p.light : p.dark);
         if (sel >= 0 && sel < (int)ids.size()) {
+          const std::wstring& chosen = ids[sel];
+          const std::wstring ppath = plugin_path_of(chosen);
+          if (!ppath.empty())
+            nova_theme::set_plugin_theme_path(chosen, ppath);
           if (light)
-            nova_theme::set_light_id(ids[sel]);
+            nova_theme::set_light_id(chosen, ppath);
           else
-            nova_theme::set_dark_id(ids[sel]);
+            nova_theme::set_dark_id(chosen, ppath);
         }
         refresh_page();
       }

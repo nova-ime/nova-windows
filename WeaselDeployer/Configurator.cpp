@@ -13,6 +13,7 @@
 #include <rime_api.h>
 #include <rime_levers_api.h>
 #pragma warning(default : 4005)
+#include <cassert>
 #include <filesystem>
 #include <fstream>
 #include <iostream>

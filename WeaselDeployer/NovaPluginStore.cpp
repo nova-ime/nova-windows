@@ -1,6 +1,9 @@
 #include "stdafx.h"
 #include "NovaPluginStore.h"
+#include <NovaDictImport.h>
 #include <NovaOptions.h>
+#define NOVA_THEME_REGISTRY_ONLY
+#include <NovaTheme.h>
 #include <WeaselUtility.h>
 #include <algorithm>
 #include <vector>
@@ -51,6 +54,21 @@ bool is_enabled(const np::Plugin& p) {
   return np::is_enabled(choices_map(), p.id, p.builtin, p.type);
 }
 
+static void sync_theme_plugin_path(const np::Plugin& p, bool on) {
+  if (p.type != "theme")
+    return;
+  const std::wstring wid = u8tow(p.id);
+  if (on && p.usable()) {
+    std::error_code ec;
+    const fs::path yaml = p.dir / L"theme.yaml";
+    if (fs::is_regular_file(yaml, ec)) {
+      nova_theme::set_plugin_theme_path(wid, yaml.wstring());
+      return;
+    }
+  }
+  nova_theme::clear_plugin_theme_path(wid);
+}
+
 bool set_enabled(const np::Plugin& p,
                  bool on,
                  const std::vector<np::Plugin>& all,
@@ -62,13 +80,14 @@ bool set_enabled(const np::Plugin& p,
   if (on && p.type == "model") {
     const auto map = choices_map();
     for (const auto& other : all) {
-      if (other.type == "model" && other.id != p.id &&
+      if (other.type == "model" && other.model_role == p.model_role && other.id != p.id &&
           np::is_enabled(map, other.id, other.builtin, other.type)) {
         nova::set_plugin_enabled(u8tow(other.id), false);
       }
     }
   }
   nova::set_plugin_enabled(u8tow(p.id), on);
+  sync_theme_plugin_path(p, on);
   nova::bump_plugins_gen();
   return true;
 }
@@ -330,6 +349,8 @@ ImportPreview inspect_plugin(const fs::path& chosen) {
   std::error_code ec;
   if (!fs::exists(source, ec))
     return out;
+  if (np::is_raw_dict_file(source))
+    return out;
 
   std::string manifest_text;
   int64_t model_size = 0;
@@ -431,7 +452,16 @@ ImportOutcome import_plugin(const fs::path& chosen) {
 
   fs::path temp;
   fs::path root = source;
-  if (!fs::is_directory(source, ec)) {
+  if (np::is_raw_dict_file(source)) {
+    temp = temp_dir();
+    fs::create_directories(temp, ec);
+    std::string conv_err;
+    if (!np::convert_raw_dict_to_plugin_folder(
+            source, temp, syllables ? &*syllables : nullptr, &root, &conv_err)) {
+      fs::remove_all(temp, ec);
+      return fail(conv_err);
+    }
+  } else if (!fs::is_directory(source, ec)) {
     temp = temp_dir();
     fs::create_directories(temp, ec);
     std::vector<std::string> problems;
@@ -454,6 +484,7 @@ ImportOutcome import_plugin(const fs::path& chosen) {
     nova::set_plugin_enabled(u8tow(r.plugin.id), false);
   else
     nova::set_plugin_enabled(u8tow(r.plugin.id), true);
+  sync_theme_plugin_path(r.plugin, r.plugin.type != "model");
   nova::bump_plugins_gen();
   out.ok = true;
   out.plugin = r.plugin;
@@ -523,6 +554,7 @@ bool install_archive(const fs::path& archive,
     // 全新安装：非模型插件默认开启，模型插件默认关闭需手动启用。
     nova::set_plugin_enabled(u8tow(r.plugin.id), r.plugin.type != "model");
   }
+  sync_theme_plugin_path(r.plugin, is_enabled(r.plugin));
   nova::bump_plugins_gen();
   if (installed_id)
     *installed_id = r.plugin.id;
@@ -546,6 +578,14 @@ bool delete_plugin(const np::Plugin& p, std::wstring* message) {
     has_builtin = has_builtin || (other.builtin && other.id == p.id);
   if (!has_builtin)
     nova::forget_plugin(u8tow(p.id));
+  if (p.type == "theme") {
+    const auto after = scan();
+    const np::Plugin* fallback = find(after, p.id, "theme");
+    if (fallback && is_enabled(*fallback))
+      sync_theme_plugin_path(*fallback, true);
+    else
+      nova_theme::clear_plugin_theme_path(u8tow(p.id));
+  }
   nova::bump_plugins_gen();
   *message = L"已删除「" + u8tow(p.name) + L"」。";
   LOG(INFO) << "Nova: deleted plugin " << p.id;
