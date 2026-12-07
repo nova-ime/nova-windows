@@ -13,6 +13,7 @@
 #include <windowsx.h>
 #include "resource.h"
 #include <shellapi.h>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <thread>
@@ -32,6 +33,10 @@ enum : int {
   IDC_RELOAD = 141,
   IDC_OPEN_HELP = 142,
   IDC_EXPORT_LOGS = 143,
+  IDC_PHRASES = 144,
+  IDC_PHRASE_HOTKEY = 145,
+  IDC_PHRASE_HOTKEY_CLEAR = 146,
+  IDC_PHRASE_HOTKEY_RESET = 147,
   IDC_AUX = 160,
   IDC_MANAGE = 161,
   IDC_OPTIONS_MANAGE = 162,
@@ -78,6 +83,8 @@ struct Window {
   HWND help = NULL;
   HWND reload = NULL, reload_status = NULL;
   HWND export_status = NULL;
+  HWND phrase_hotkey_btn = NULL;
+  bool recording_phrase_hotkey = false;
 
   nova_aux::Builder builder;
   std::thread worker;
@@ -384,6 +391,303 @@ std::filesystem::path help_path() {
   return WeaselSharedDataPath() / L"help.html";
 }
 
+// MARK: - 自定义短语编辑器（读写 %APPDATA%\Nova\nova_phrases.txt）
+
+namespace phrases_dlg {
+
+constexpr wchar_t kPhrasesClass[] = L"NovaPhrasesEditorWindow";
+enum : int {
+  IDC_LIST = 301,
+  IDC_CODE = 302,
+  IDC_TEXT = 303,
+  IDC_ADD = 304,
+  IDC_DEL = 305,
+  IDC_SAVE = 306,
+  IDC_CANCEL = 307,
+  IDC_STATUS = 308,
+};
+
+struct Entry {
+  std::string code;
+  std::string text;
+};
+
+struct State {
+  HWND hwnd = NULL, parent = NULL;
+  HWND list = NULL, code_edit = NULL, text_edit = NULL, status = NULL, del_btn = NULL;
+  HFONT font = NULL;
+  int dpi = 96;
+  std::filesystem::path file;
+  std::vector<std::string> headers;
+  std::vector<Entry> entries;
+  int saved_count = -1;
+  bool done = false;
+  int px(int d) const { return MulDiv(d, dpi, 96); }
+};
+
+std::string w2u8(const std::wstring& ws) {
+  if (ws.empty())
+    return {};
+  int n = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), (int)ws.size(), nullptr, 0,
+                              nullptr, nullptr);
+  if (n <= 0)
+    return {};
+  std::string out(n, '\0');
+  WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), (int)ws.size(), out.data(), n,
+                      nullptr, nullptr);
+  return out;
+}
+
+std::wstring u82w(const std::string& s) {
+  if (s.empty())
+    return {};
+  int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0);
+  if (n <= 0)
+    return {};
+  std::wstring out(n, L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), out.data(), n);
+  return out;
+}
+
+void load_entries(State* st) {
+  std::string data;
+  if (!np::read_file(st->file, &data))
+    return;
+  bool seen = false;
+  for (const auto& raw : np::split(data, '\n')) {
+    std::string line = raw;
+    if (!line.empty() && line.back() == '\r')
+      line.pop_back();
+    const std::string trimmed = np::trim(line);
+    if (trimmed.empty())
+      continue;
+    if (trimmed[0] == '#') {
+      if (!seen)
+        st->headers.push_back(line);
+      continue;
+    }
+    const auto parts = np::split(line, '\t');
+    if (parts.size() < 2)
+      continue;
+    const std::string text = parts[0];
+    const std::string code = np::trim(parts[1]);
+    if (!text.empty() && !code.empty()) {
+      seen = true;
+      st->entries.push_back({code, text});
+    }
+  }
+}
+
+bool save_entries(State* st) {
+  std::error_code ec;
+  std::filesystem::create_directories(st->file.parent_path(), ec);
+  std::string out;
+  if (st->headers.empty()) {
+    out += u8"# Nova 自定义短语：每行「文字<Tab>编码」（编码仅限小写字母），保存后 2 秒内自动生效。\n";
+  } else {
+    for (const auto& h : st->headers)
+      out += h + "\n";
+  }
+  for (const auto& e : st->entries)
+    out += e.text + "\t" + e.code + "\n";
+  auto tmp = st->file;
+  tmp += L".tmp";
+  {
+    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+    f.write(out.data(), static_cast<std::streamsize>(out.size()));
+    if (!f.good())
+      return false;
+  }
+  return MoveFileExW(tmp.c_str(), st->file.c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+}
+
+void reload_list(State* st) {
+  ListView_DeleteAllItems(st->list);
+  for (int i = 0; i < (int)st->entries.size(); ++i) {
+    std::wstring c = u82w(st->entries[i].code);
+    std::wstring t = u82w(st->entries[i].text);
+    LVITEMW item = {};
+    item.mask = LVIF_TEXT;
+    item.iItem = i;
+    item.pszText = c.data();
+    ListView_InsertItem(st->list, &item);
+    ListView_SetItemText(st->list, i, 1, t.data());
+  }
+  const int sel = ListView_GetNextItem(st->list, -1, LVNI_SELECTED);
+  EnableWindow(st->del_btn, sel >= 0 ? TRUE : FALSE);
+}
+
+LRESULT CALLBACK dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  auto* st = reinterpret_cast<State*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+  switch (msg) {
+    case WM_NOTIFY: {
+      if (st && lp) {
+        const NMHDR* n = reinterpret_cast<const NMHDR*>(lp);
+        if (n->idFrom == IDC_LIST && n->code == LVN_ITEMCHANGED) {
+          const int sel = ListView_GetNextItem(st->list, -1, LVNI_SELECTED);
+          EnableWindow(st->del_btn, sel >= 0 ? TRUE : FALSE);
+        }
+      }
+      break;
+    }
+    case WM_COMMAND: {
+      if (!st || HIWORD(wp) != BN_CLICKED)
+        break;
+      const int id = LOWORD(wp);
+      if (id == IDC_ADD) {
+        wchar_t cbuf[128] = {}, tbuf[1024] = {};
+        GetWindowTextW(st->code_edit, cbuf, (int)std::size(cbuf));
+        GetWindowTextW(st->text_edit, tbuf, (int)std::size(tbuf));
+        std::string code = np::lower(np::trim(w2u8(cbuf)));
+        std::string text = np::trim(w2u8(tbuf));
+        for (char& ch : text)
+          if (ch == '\t' || ch == '\r' || ch == '\n')
+            ch = ' ';
+        bool valid_code = !code.empty();
+        for (unsigned char ch : code)
+          if (ch < 'a' || ch > 'z')
+            valid_code = false;
+        if (!valid_code) {
+          SetWindowTextW(st->status, L"编码只能包含小写英文字母（a–z）。");
+          return 0;
+        }
+        if (text.empty()) {
+          SetWindowTextW(st->status, L"短语内容不能为空。");
+          return 0;
+        }
+        SetWindowTextW(st->status, L"");
+        st->entries.push_back({code, text});
+        SetWindowTextW(st->code_edit, L"");
+        SetWindowTextW(st->text_edit, L"");
+        reload_list(st);
+        return 0;
+      } else if (id == IDC_DEL) {
+        const int sel = ListView_GetNextItem(st->list, -1, LVNI_SELECTED);
+        if (sel >= 0 && sel < (int)st->entries.size()) {
+          st->entries.erase(st->entries.begin() + sel);
+          reload_list(st);
+        }
+        return 0;
+      } else if (id == IDC_SAVE) {
+        if (!save_entries(st)) {
+          SetWindowTextW(st->status, L"保存 nova_phrases.txt 失败。");
+          return 0;
+        }
+        st->saved_count = (int)st->entries.size();
+        st->done = true;
+        DestroyWindow(hwnd);
+        return 0;
+      } else if (id == IDC_CANCEL) {
+        st->done = true;
+        DestroyWindow(hwnd);
+        return 0;
+      }
+      break;
+    }
+    case WM_CLOSE:
+      if (st)
+        st->done = true;
+      DestroyWindow(hwnd);
+      return 0;
+  }
+  return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+}  // namespace phrases_dlg
+
+int open_phrases_editor(HWND parent, HFONT font, int dpi) {
+  WNDCLASSW wc = {};
+  wc.lpfnWndProc = phrases_dlg::dlg_proc;
+  wc.hInstance = GetModuleHandleW(NULL);
+  wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+  wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+  wc.lpszClassName = phrases_dlg::kPhrasesClass;
+  RegisterClassW(&wc);
+
+  phrases_dlg::State st;
+  st.parent = parent;
+  st.font = font;
+  st.dpi = dpi;
+  st.file = WeaselUserDataPath() / L"nova_phrases.txt";
+  phrases_dlg::load_entries(&st);
+
+  const int w = st.px(540), h = st.px(410);
+  RECT pr = {};
+  GetWindowRect(parent, &pr);
+  const int wx = pr.left + (pr.right - pr.left - w) / 2;
+  const int wy = pr.top + (pr.bottom - pr.top - h) / 2;
+
+  HWND hwnd = CreateWindowExW(
+      WS_EX_DLGMODALFRAME, phrases_dlg::kPhrasesClass,
+      L"自定义短语（nova_phrases.txt）",
+      WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, wx, wy, w, h, parent, NULL,
+      wc.hInstance, NULL);
+  if (!hwnd)
+    return -1;
+  st.hwnd = hwnd;
+  SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&st));
+
+  auto mk = [&](const wchar_t* cls, const wchar_t* txt, DWORD style, int x,
+                int y, int cw, int ch, int id = 0, DWORD ex = 0) {
+    HWND c = CreateWindowExW(ex, cls, txt, WS_CHILD | WS_VISIBLE | style,
+                             st.px(x), st.px(y), st.px(cw), st.px(ch), hwnd,
+                             (HMENU)(INT_PTR)id, wc.hInstance, NULL);
+    SendMessageW(c, WM_SETFONT, (WPARAM)font, FALSE);
+    return c;
+  };
+
+  mk(L"STATIC",
+     L"整串输入正好等于编码时短语排第一位；编码仅限小写英文字母（如 yx、dz）。",
+     0, 14, 12, 496, 20);
+  st.list = mk(WC_LISTVIEWW, L"",
+               LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP, 14,
+               38, 496, 200, phrases_dlg::IDC_LIST, WS_EX_CLIENTEDGE);
+  ListView_SetExtendedListViewStyle(st.list, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES);
+  LVCOLUMNW col = {};
+  col.mask = LVCF_TEXT | LVCF_WIDTH;
+  wchar_t c1[] = L"编码", c2[] = L"短语内容";
+  col.pszText = c1;
+  col.cx = st.px(110);
+  ListView_InsertColumn(st.list, 0, &col);
+  col.pszText = c2;
+  col.cx = st.px(360);
+  ListView_InsertColumn(st.list, 1, &col);
+
+  st.code_edit = mk(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, 14, 250, 110, 24,
+                    phrases_dlg::IDC_CODE, WS_EX_CLIENTEDGE);
+  SendMessageW(st.code_edit, EM_SETCUEBANNER, FALSE, (LPARAM)L"编码（如 yx）");
+  st.text_edit = mk(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, 132, 250, 290, 24,
+                    phrases_dlg::IDC_TEXT, WS_EX_CLIENTEDGE);
+  SendMessageW(st.text_edit, EM_SETCUEBANNER, FALSE,
+               (LPARAM)L"短语内容（如 my@email.com）");
+  mk(L"BUTTON", L"添加", BS_PUSHBUTTON | WS_TABSTOP, 430, 248, 80, 28,
+     phrases_dlg::IDC_ADD);
+  st.status = mk(L"STATIC", L"", 0, 14, 282, 496, 20, phrases_dlg::IDC_STATUS);
+  st.del_btn = mk(L"BUTTON", L"删除选中", BS_PUSHBUTTON | WS_TABSTOP, 14, 314,
+                  96, 28, phrases_dlg::IDC_DEL);
+  mk(L"BUTTON", L"取消", BS_PUSHBUTTON | WS_TABSTOP, 342, 314, 80, 28,
+     phrases_dlg::IDC_CANCEL);
+  mk(L"BUTTON", L"保存", BS_DEFPUSHBUTTON | WS_TABSTOP, 430, 314, 80, 28,
+     phrases_dlg::IDC_SAVE);
+
+  phrases_dlg::reload_list(&st);
+  EnableWindow(parent, FALSE);
+  ShowWindow(hwnd, SW_SHOW);
+  UpdateWindow(hwnd);
+
+  MSG m;
+  while (!st.done && GetMessageW(&m, NULL, 0, 0) > 0) {
+    if (IsDialogMessageW(hwnd, &m))
+      continue;
+    TranslateMessage(&m);
+    DispatchMessageW(&m);
+  }
+  EnableWindow(parent, TRUE);
+  SetForegroundWindow(parent);
+  return st.saved_count;
+}
+
 void sync_options() {
   for (size_t i = 0; i < std::size(g->toggles); ++i)
     Button_SetCheck(g->toggles[i], nova::toggle(nova::kToggles[i])
@@ -500,15 +804,27 @@ void build() {
 
   // 高级
   label(kAdvancedPage,
-        L"一般设置都在前两页。想细调的话，可以用编辑器打开设置文件夹里的 "
-        L"nova.custom.yaml，改完点「重新加载设置」。",
+        L"打字未上屏时按即时造短语快捷键，可一键把当前首选词存为自定义短语（弹窗填编码，回车即生效）。"
+        L"进阶配置可编辑设置文件夹里的 nova.custom.yaml 后点「重新加载设置」。",
         x, top, wd, 40);
+  label(kAdvancedPage, L"即时造短语快捷键：", x, top + 48, 130, 22);
+  g->phrase_hotkey_btn = add(
+      kAdvancedPage, L"BUTTON",
+      nova::format_add_phrase_hotkey(nova::add_phrase_hotkey()).c_str(),
+      BS_PUSHBUTTON | WS_TABSTOP, x + 132, top + 44, 150, 28,
+      IDC_PHRASE_HOTKEY);
+  add(kAdvancedPage, L"BUTTON", L"禁用", BS_PUSHBUTTON | WS_TABSTOP, x + 290,
+      top + 44, 60, 28, IDC_PHRASE_HOTKEY_CLEAR);
+  add(kAdvancedPage, L"BUTTON", L"恢复默认", BS_PUSHBUTTON | WS_TABSTOP,
+      x + 358, top + 44, 78, 28, IDC_PHRASE_HOTKEY_RESET);
+  add(kAdvancedPage, L"BUTTON", L"自定义短语…", BS_PUSHBUTTON | WS_TABSTOP,
+      x, top + 82, 130, 30, IDC_PHRASES);
   add(kAdvancedPage, L"BUTTON", L"打开设置文件夹", BS_PUSHBUTTON | WS_TABSTOP,
-      x, top + 52, 160, 30, IDC_OPEN_DIR);
+      x + 140, top + 82, 140, 30, IDC_OPEN_DIR);
   g->reload = add(kAdvancedPage, L"BUTTON", L"重新加载设置",
-                  BS_PUSHBUTTON | WS_TABSTOP, x + 172, top + 52, 160, 30,
+                  BS_PUSHBUTTON | WS_TABSTOP, x + 290, top + 82, 130, 30,
                   IDC_RELOAD);
-  g->reload_status = label(kAdvancedPage, L"", x, top + 96, wd, 40);
+  g->reload_status = label(kAdvancedPage, L"", x, top + 120, wd, 30);
 
   // 反馈问题：导出日志（NovaLogExport.cpp）。
   label(kAdvancedPage,
@@ -516,14 +832,33 @@ void build() {
         L"各项设置）打成一个 zip 放到桌面，提 GitHub issue 时附上。"
         L"日志里出现的词、用户目录路径和机器名会被抹掉；用户词库和打过的字"
         L"不导出。发之前可以先解压看一遍。",
-        x, top + 156, wd, 64);
+        x, top + 160, wd, 64);
   add(kAdvancedPage, L"BUTTON", L"导出日志", BS_PUSHBUTTON | WS_TABSTOP, x,
-      top + 228, 160, 30, IDC_EXPORT_LOGS);
-  g->export_status = label(kAdvancedPage, L"", x, top + 272, wd, 60);
+      top + 232, 160, 30, IDC_EXPORT_LOGS);
+  g->export_status = label(kAdvancedPage, L"", x, top + 274, wd, 60);
 
   // 关于
   label(kAboutPage, L"Nova 星语输入法", x, top, wd, 24, true);
-  const std::wstring ver = L"版本 " + w(np::kNovaVersion) + L"（Windows x64）";
+  auto read_installed_version = []() -> std::wstring {
+    constexpr wchar_t kUninst[] =
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Nova";
+    for (REGSAM wow : {KEY_WOW64_32KEY, KEY_WOW64_64KEY}) {
+      HKEY h = NULL;
+      if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, kUninst, 0, KEY_READ | wow, &h) ==
+          ERROR_SUCCESS) {
+        wchar_t buf[64] = {};
+        DWORD sz = sizeof(buf), type = 0;
+        LONG rc = RegQueryValueExW(h, L"DisplayVersion", nullptr, &type,
+                                   reinterpret_cast<LPBYTE>(buf), &sz);
+        RegCloseKey(h);
+        if (rc == ERROR_SUCCESS && type == REG_SZ && buf[0])
+          return std::wstring(buf);
+      }
+    }
+    return w(np::kNovaVersion);
+  };
+  const std::wstring ver =
+      L"版本 " + read_installed_version() + L"（Windows x64）";
   label(kAboutPage, ver.c_str(), x, top + 28, wd, 20);
   label(kAboutPage,
         L"整句盲打，一次打对；偶尔打错，按一两个键就能改。\n"
@@ -588,6 +923,35 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                         BST_CHECKED);
       } else if (id == IDC_MANAGE || id == IDC_OPTIONS_MANAGE) {
         open_plugins_window();
+      } else if (id == IDC_PHRASE_HOTKEY) {
+        g->recording_phrase_hotkey = !g->recording_phrase_hotkey;
+        SetWindowTextW(
+            g->phrase_hotkey_btn,
+            g->recording_phrase_hotkey
+                ? L"请按组合键(Esc取消)…"
+                : nova::format_add_phrase_hotkey(nova::add_phrase_hotkey())
+                      .c_str());
+      } else if (id == IDC_PHRASE_HOTKEY_CLEAR) {
+        g->recording_phrase_hotkey = false;
+        nova::set_add_phrase_hotkey(0, 0);
+        SetWindowTextW(
+            g->phrase_hotkey_btn,
+            nova::format_add_phrase_hotkey(nova::add_phrase_hotkey()).c_str());
+      } else if (id == IDC_PHRASE_HOTKEY_RESET) {
+        g->recording_phrase_hotkey = false;
+        nova::set_add_phrase_hotkey('P', MOD_CONTROL | MOD_ALT);
+        SetWindowTextW(
+            g->phrase_hotkey_btn,
+            nova::format_add_phrase_hotkey(nova::add_phrase_hotkey()).c_str());
+      } else if (id == IDC_PHRASES) {
+        int saved = open_phrases_editor(hwnd, g->font, g->dpi);
+        if (saved >= 0) {
+          SetWindowTextW(
+              g->reload_status,
+              (L"已保存 " + std::to_wstring(saved) +
+               L" 条自定义短语（2 秒内自动生效，无需重新加载）。")
+                  .c_str());
+        }
       } else if (id == IDC_OPEN_DIR) {
         ShellExecuteW(NULL, L"open", WeaselUserDataPath().c_str(), NULL, NULL,
                       SW_SHOWNORMAL);
@@ -696,6 +1060,38 @@ int ShowNovaSettings() {
 
   MSG msg;
   while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+    if (g && g->recording_phrase_hotkey &&
+        (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN)) {
+      const UINT vk = static_cast<UINT>(msg.wParam);
+      if (vk == VK_ESCAPE) {
+        g->recording_phrase_hotkey = false;
+        SetWindowTextW(
+            g->phrase_hotkey_btn,
+            nova::format_add_phrase_hotkey(nova::add_phrase_hotkey()).c_str());
+        continue;
+      }
+      if (vk != VK_CONTROL && vk != VK_LCONTROL && vk != VK_RCONTROL &&
+          vk != VK_MENU && vk != VK_LMENU && vk != VK_RMENU &&
+          vk != VK_SHIFT && vk != VK_LSHIFT && vk != VK_RSHIFT) {
+        UINT mod = 0;
+        if (GetKeyState(VK_CONTROL) & 0x8000)
+          mod |= MOD_CONTROL;
+        if (GetKeyState(VK_MENU) & 0x8000)
+          mod |= MOD_ALT;
+        if (GetKeyState(VK_SHIFT) & 0x8000)
+          mod |= MOD_SHIFT;
+        if (mod & (MOD_CONTROL | MOD_ALT)) {
+          nova::set_add_phrase_hotkey(vk, mod);
+          g->recording_phrase_hotkey = false;
+          SetWindowTextW(
+              g->phrase_hotkey_btn,
+              nova::format_add_phrase_hotkey(nova::add_phrase_hotkey()).c_str());
+        } else {
+          MessageBeep(MB_OK);
+        }
+        continue;
+      }
+    }
     if (nova_theme_ui::PreTranslate(&msg))
       continue;
     if (IsDialogMessageW(g->hwnd, &msg))
@@ -709,4 +1105,179 @@ int ShowNovaSettings() {
   DeleteObject(g->bold);
   g = nullptr;
   return 0;
+}
+
+namespace {
+
+constexpr wchar_t kQuickAddClass[] = L"NovaQuickAddPhraseWindow";
+enum : int {
+  IDC_QA_TEXT = 401,
+  IDC_QA_CODE = 402,
+  IDC_QA_STATUS = 403,
+  IDC_QA_SAVE = 404,
+  IDC_QA_CANCEL = 405,
+};
+
+struct QuickAddState {
+  HWND hwnd = NULL, text_edit = NULL, code_edit = NULL, status = NULL;
+  bool done = false;
+  int rc = 1;
+};
+
+LRESULT CALLBACK quick_add_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  auto* st = reinterpret_cast<QuickAddState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+  switch (msg) {
+    case WM_COMMAND: {
+      if (!st || HIWORD(wp) != BN_CLICKED)
+        break;
+      const int id = LOWORD(wp);
+      if (id == IDC_QA_SAVE) {
+        wchar_t tbuf[1024] = {}, cbuf[128] = {};
+        GetWindowTextW(st->text_edit, tbuf, (int)std::size(tbuf));
+        GetWindowTextW(st->code_edit, cbuf, (int)std::size(cbuf));
+        std::string code = np::lower(np::trim(phrases_dlg::w2u8(cbuf)));
+        std::string text = np::trim(phrases_dlg::w2u8(tbuf));
+        for (char& ch : text)
+          if (ch == '\t' || ch == '\r' || ch == '\n')
+            ch = ' ';
+        bool valid = !code.empty();
+        for (unsigned char ch : code)
+          if (ch < 'a' || ch > 'z')
+            valid = false;
+        if (!valid) {
+          SetWindowTextW(st->status, L"编码只能包含小写英文字母（a–z）。");
+          return 0;
+        }
+        if (text.empty()) {
+          SetWindowTextW(st->status, L"短语内容不能为空。");
+          return 0;
+        }
+        const auto file = WeaselUserDataPath() / L"nova_phrases.txt";
+        std::error_code ec;
+        std::filesystem::create_directories(file.parent_path(), ec);
+        std::string existing;
+        np::read_file(file, &existing);
+        if (existing.empty()) {
+          existing = u8"# Nova 自定义短语：每行「文字<Tab>编码」（编码仅限小写字母），保存后立即生效。\n";
+        } else if (existing.back() != '\n') {
+          existing.push_back('\n');
+        }
+        existing += text + "\t" + code + "\n";
+        auto tmp = file;
+        tmp += L".tmp";
+        {
+          std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+          f.write(existing.data(), static_cast<std::streamsize>(existing.size()));
+          if (!f.good()) {
+            SetWindowTextW(st->status, L"写入 nova_phrases.txt 失败。");
+            return 0;
+          }
+        }
+        if (!MoveFileExW(tmp.c_str(), file.c_str(),
+                         MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+          SetWindowTextW(st->status, L"保存 nova_phrases.txt 失败。");
+          return 0;
+        }
+        st->rc = 0;
+        st->done = true;
+        DestroyWindow(hwnd);
+        return 0;
+      } else if (id == IDC_QA_CANCEL) {
+        st->done = true;
+        DestroyWindow(hwnd);
+        return 0;
+      }
+      break;
+    }
+    case WM_CLOSE:
+      if (st)
+        st->done = true;
+      DestroyWindow(hwnd);
+      return 0;
+  }
+  return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+}  // namespace
+
+int ShowNovaQuickAddPhrase(const std::wstring& initial_text) {
+  HINSTANCE inst = GetModuleHandle(NULL);
+  WNDCLASSW wc = {};
+  wc.lpfnWndProc = quick_add_proc;
+  wc.hInstance = inst;
+  wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+  wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+  wc.lpszClassName = kQuickAddClass;
+  RegisterClassW(&wc);
+
+  HDC sdc = GetDC(NULL);
+  const int dpi = GetDeviceCaps(sdc, LOGPIXELSY);
+  ReleaseDC(NULL, sdc);
+  auto px = [&](int d) { return MulDiv(d, dpi, 96); };
+
+  LOGFONTW lf = {};
+  lf.lfHeight = -MulDiv(9, dpi, 72);
+  lf.lfQuality = CLEARTYPE_QUALITY;
+  wcscpy_s(lf.lfFaceName, L"Microsoft YaHei UI");
+  HFONT font = CreateFontIndirectW(&lf);
+
+  const int w = px(430), h = px(185);
+  const int sx = GetSystemMetrics(SM_CXSCREEN), sy = GetSystemMetrics(SM_CYSCREEN);
+  HWND hwnd = CreateWindowExW(
+      WS_EX_TOPMOST | WS_EX_DLGMODALFRAME, kQuickAddClass, L"添加自定义短语",
+      WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, (sx - w) / 2, (sy - h) / 2, w, h,
+      NULL, NULL, inst, NULL);
+  if (!hwnd) {
+    DeleteObject(font);
+    return 1;
+  }
+
+  QuickAddState st;
+  st.hwnd = hwnd;
+  SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&st));
+
+  auto mk = [&](const wchar_t* cls, const wchar_t* txt, DWORD style, int x,
+                int y, int cw, int ch, int id = 0, DWORD ex = 0) {
+    HWND c = CreateWindowExW(ex, cls, txt, WS_CHILD | WS_VISIBLE | style,
+                             px(x), px(y), px(cw), px(ch), hwnd,
+                             (HMENU)(INT_PTR)id, inst, NULL);
+    SendMessageW(c, WM_SETFONT, (WPARAM)font, FALSE);
+    return c;
+  };
+
+  mk(L"STATIC", L"短语内容：", 0, 14, 18, 76, 20);
+  st.text_edit = mk(L"EDIT", initial_text.c_str(), ES_AUTOHSCROLL | WS_TABSTOP,
+                    94, 14, 306, 24, IDC_QA_TEXT, WS_EX_CLIENTEDGE);
+  mk(L"STATIC", L"自定义编码：", 0, 14, 52, 76, 20);
+  st.code_edit = mk(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, 94, 48, 306, 24,
+                    IDC_QA_CODE, WS_EX_CLIENTEDGE);
+  SendMessageW(st.code_edit, EM_SETCUEBANNER, FALSE,
+               (LPARAM)L"仅小写字母（如 yx、dz），回车保存");
+  st.status = mk(L"STATIC", L"", 0, 14, 80, 386, 20, IDC_QA_STATUS);
+  mk(L"BUTTON", L"取消", BS_PUSHBUTTON | WS_TABSTOP, 232, 108, 76, 28,
+     IDC_QA_CANCEL);
+  mk(L"BUTTON", L"保存", BS_DEFPUSHBUTTON | WS_TABSTOP, 316, 108, 84, 28,
+     IDC_QA_SAVE);
+
+  ShowWindow(hwnd, SW_SHOW);
+  SetForegroundWindow(hwnd);
+  SetFocus(st.code_edit);
+
+  MSG m;
+  while (!st.done && GetMessageW(&m, NULL, 0, 0) > 0) {
+    if (m.message == WM_KEYDOWN && m.wParam == VK_RETURN) {
+      SendMessageW(hwnd, WM_COMMAND, MAKEWPARAM(IDC_QA_SAVE, BN_CLICKED), 0);
+      continue;
+    }
+    if (m.message == WM_KEYDOWN && m.wParam == VK_ESCAPE) {
+      SendMessageW(hwnd, WM_COMMAND, MAKEWPARAM(IDC_QA_CANCEL, BN_CLICKED), 0);
+      continue;
+    }
+    if (IsDialogMessageW(hwnd, &m))
+      continue;
+    TranslateMessage(&m);
+    DispatchMessageW(&m);
+  }
+  DeleteObject(font);
+  return st.rc;
 }

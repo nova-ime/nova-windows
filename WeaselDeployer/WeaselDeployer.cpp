@@ -10,6 +10,7 @@
 #include "NovaLogExport.h"
 #include "NovaSettingsWindow.h"
 #include <NovaOptions.h>
+#include <NovaPlugins.h>
 #include <ShellScalingApi.h>
 
 CAppModule _Module;
@@ -144,6 +145,25 @@ int wmain(int argc, wchar_t* argv[]) {
     _Module.Term();
     ::CoUninitialize();
     return ok ? 0 : 1;
+  }
+  if (argc >= 2 && IsOption(argv[1], L"/addphrase")) {
+    std::wstring initial;
+    if (argc >= 3 && argv[2][0]) {
+      std::string raw;
+      if (nova_plugins::read_file(std::filesystem::path(argv[2]), &raw)) {
+        int n = MultiByteToWideChar(CP_UTF8, 0, raw.c_str(), (int)raw.size(), nullptr, 0);
+        if (n > 0) {
+          initial.resize(n);
+          MultiByteToWideChar(CP_UTF8, 0, raw.c_str(), (int)raw.size(), initial.data(), n);
+        }
+      }
+      std::error_code ec;
+      std::filesystem::remove(std::filesystem::path(argv[2]), ec);
+    }
+    const int rc = ShowNovaQuickAddPhrase(initial);
+    _Module.Term();
+    ::CoUninitialize();
+    return rc;
   }
 
   int ret = 0;
