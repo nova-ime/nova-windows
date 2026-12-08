@@ -1384,7 +1384,8 @@ struct Check {
     if (act == "select_num")
       return has_step && step.size() == 1 && step[0] >= '1' && step[0] <= '9';
     if (act == "letter" || act == "syllable" || act == "focus" || act == "resize" ||
-        act == "page" || act == "select_char" || act == "cycle_alt")
+        act == "page" || act == "select_char" || act == "cycle_alt" ||
+        act == "kill_block")
       return !has_step || step == "1" || step == "-1";
     return !has_step;
   }
@@ -1412,6 +1413,7 @@ struct Check {
         "toggle_ascii", "toggle_punct", "toggle_full_shape",
         "page", "select_char", "commit", "select_num",
         "delete_word", "home", "end", "cycle_alt",
+        "backspace", "delete_char", "cancel", "kill_line", "transpose", "kill_block",
     };
     bool has_content = false;
     bool in_bindings = false;
