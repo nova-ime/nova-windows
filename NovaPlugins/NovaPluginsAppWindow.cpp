@@ -39,6 +39,7 @@ enum : int {
 
   IDC_LIST = 3010,
   IDC_OPEN_PLUGINS_DIR = 3011,
+  IDC_SUBMIT_PLUGIN = 3012,
 
   IDC_BTN_PRIMARY = 3020,
   IDC_BTN_UPDATE = 3021,
@@ -218,6 +219,7 @@ struct AppWindow {
   // 左侧分组列表 + 底栏
   HWND list_box = NULL;
   HWND open_plugins_dir_btn = NULL;
+  HWND submit_plugin_btn = NULL;
   HWND drop_hint_lbl = NULL;
   std::vector<ListRow> rows;
   int hover_row = -1;
@@ -558,7 +560,10 @@ void layout() {
   const int dir_btn_h = g->px(24);
   const int lb_y = g->left_bottom_y + (left_bottom_h - dir_btn_h) / 2;
   move_ctrl(g->open_plugins_dir_btn, g->px(10), lb_y, dir_btn_w, dir_btn_h);
-  const int hint_x = g->px(10) + dir_btn_w + g->px(8);
+  const int submit_btn_w = g->px(76);
+  const int submit_x = g->px(10) + dir_btn_w + g->px(6);
+  move_ctrl(g->submit_plugin_btn, submit_x, lb_y, submit_btn_w, dir_btn_h);
+  const int hint_x = submit_x + submit_btn_w + g->px(8);
   const int hint_w = (std::max)(0, left_w - hint_x - g->px(10));
   move_ctrl(g->drop_hint_lbl, hint_x, lb_y + g->px(4), hint_w, g->px(18));
   ShowWindow(g->drop_hint_lbl, hint_w >= g->px(80) ? SW_SHOW : SW_HIDE);
@@ -2160,7 +2165,7 @@ void apply_fonts_to_all() {
   }
   const HWND small_ctrls[] = {
       g->meta_lbl, g->problems_lbl, g->status_edit,
-      g->open_plugins_dir_btn, g->drop_hint_lbl};
+      g->open_plugins_dir_btn, g->submit_plugin_btn, g->drop_hint_lbl};
   for (HWND c : small_ctrls) {
     if (c)
       SendMessageW(c, WM_SETFONT, (WPARAM)g->small_font, TRUE);
@@ -2222,6 +2227,9 @@ void build_controls() {
   g->open_plugins_dir_btn = create_ctrl(
       L"BUTTON", L"打开插件文件夹",
       BS_PUSHBUTTON | WS_TABSTOP, IDC_OPEN_PLUGINS_DIR, g->small_font);
+  g->submit_plugin_btn = create_ctrl(
+      L"BUTTON", L"提交插件…",
+      BS_PUSHBUTTON | WS_TABSTOP, IDC_SUBMIT_PLUGIN, g->small_font);
   g->drop_hint_lbl = create_ctrl(
       L"STATIC", L"支持拖入 .novaplugin",
       SS_RIGHT | SS_NOPREFIX | SS_ENDELLIPSIS, 0, g->small_font);
@@ -2434,6 +2442,9 @@ LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         std::error_code ec;
         fs::create_directories(dir, ec);
         ShellExecuteW(NULL, L"open", dir.c_str(), NULL, NULL, SW_SHOWNORMAL);
+      } else if (id == IDC_SUBMIT_PLUGIN) {
+        // 投稿走 nova-plugins 的「提交插件」Issue 表单，由 GitHub Action 自动校验并开 PR；交给系统浏览器打开。
+        ShellExecuteW(NULL, L"open", L"https://github.com/nova-ime/nova-plugins/issues/new?template=submit-plugin.yml", NULL, NULL, SW_SHOWNORMAL);
       } else if (id == IDC_BTN_PRIMARY) {
         if (g->mode == ViewMode::kInstalled) {
           toggle_selected_installed();
@@ -2532,7 +2543,7 @@ LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       if (g && g->br_content) {
         HDC dc = reinterpret_cast<HDC>(wp);
         HWND ctrl = reinterpret_cast<HWND>(lp);
-        if (ctrl == g->open_plugins_dir_btn) {
+        if (ctrl == g->open_plugins_dir_btn || ctrl == g->submit_plugin_btn) {
           SetBkColor(dc, g->pal.sidebar_bg);
           return reinterpret_cast<LRESULT>(g->br_sidebar);
         }
