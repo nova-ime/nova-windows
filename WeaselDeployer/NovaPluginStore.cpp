@@ -205,8 +205,16 @@ bool unzip(const fs::path& zip, const fs::path& dir, std::vector<std::string>* p
     std::replace(slashed.begin(), slashed.end(), '\\', '/');
     const auto parts = np::split(slashed, '/');
     const bool absolute = slashed[0] == '/' || (slashed.size() > 1 && slashed[1] == ':');
-    if (absolute || std::find(parts.begin(), parts.end(), "..") != parts.end())
+    if (absolute || std::find(parts.begin(), parts.end(), "..") != parts.end()) {
       problems->push_back(entry + u8"：zip 里的路径不合规");
+    } else if (!parts.empty() && np::is_win_reserved_name(parts.back())) {
+      // 解包前先拦：Windows 无法创建保留设备名文件，tar 会直接失败，只报「解不开」。
+      if (parts.back() == "aux.tsv")
+        problems->push_back(entry + u8"：这是 1.0.5.5 及更早的辅助码插件，aux 是 Windows 保留名，"
+                                    u8"请把 aux.tsv 改名为 codes.tsv（manifest.yaml 的 files: 同步改）后重新打包");
+      else
+        problems->push_back(entry + u8"：文件名是 Windows 保留设备名，无法在 Windows 上安装");
+    }
   }
   if (!problems->empty())
     return false;

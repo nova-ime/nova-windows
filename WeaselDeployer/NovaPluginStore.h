@@ -25,7 +25,7 @@ const nova_plugins::Plugin* find(const std::vector<nova_plugins::Plugin>& all,
                                  const std::string& type);
 
 bool is_enabled(const nova_plugins::Plugin& p);
-// 打开或关掉一个插件。模型插件（type == "model"）同时只允许启用一个：打开一个时自动关闭其他已启用的模型插件。
+// 打开或关掉一个插件。模型插件（type == "model"）按 role 各自单选：主模型（primary）和重排模型（reranker）各最多启用一个，打开一个时自动关闭同角色的其他模型插件。
 // 正在用的（打法或辅助码）关不掉，返回 false。成功时会令 NovaPluginsGen 加一。
 bool set_enabled(const nova_plugins::Plugin& p,
                  bool on,

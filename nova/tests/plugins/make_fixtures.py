@@ -167,6 +167,11 @@ make("table-ok", base_m("table-ok", "table", "max_code_len: 4\nalphabet: abcdefg
 make("table-bad", base_m("table-bad", "table", "max_code_len: 99\n"), {"table.tsv": "badline\n"})
 
 # dict (zh & en)
+make("table-len-padded", base_m("table-len-padded", "table", "max_code_len: 04\n"), {"table.tsv": "a\t工\n"})
+make("table-len-plus", base_m("table-len-plus", "table", "max_code_len: +4\n"), {"table.tsv": "a\t工\n"})
+make("table-delim-empty", base_m("table-delim-empty", "table", "delimiter: \"\"\n"), {"table.tsv": "a\t工\n"})
+# 组合字符（e + U+0301）：按码点数 2 ≠ 1 个音节，三端都应报字数不符。
+make("dict-zh-combining", base_m("dict-zh-combining", "dict"), {"words.tsv": "e\u0301\tce\n"})
 make("dict-zh-ok", base_m("dict-zh-ok", "dict"), {"words.tsv": "测试\tce shi\t100\n"})
 make("dict-en-ok", base_m("dict-en-ok", "dict", "lang: en\n"), {"words.tsv": "TypeScript\t500\nNova-IME\n"})
 make("dict-en-bad", base_m("dict-en-bad", "dict", "lang: en\n"), {"words.tsv": "123bad\tnotnum\n"})
