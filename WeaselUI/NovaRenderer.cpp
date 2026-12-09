@@ -199,6 +199,10 @@ bool NovaRenderer::Build(IDWriteFactory* dwrite,
   in.prop_qp_raw = nv.has_raw ? raw.c_str() : nullptr;
   in.prop_qp_map = nv.has_map ? map.c_str() : nullptr;
   in.prop_qp_caret = nv.has_caret ? caret.c_str() : nullptr;
+#ifdef NOVA_UI_HAS_PENDING_PREFIX
+  const std::string pending_prefix = ToUtf8(nv.pending_prefix);
+  in.prop_pending_prefix = pending_prefix.c_str();
+#endif
   in.page_no = ci.currentPage;
   in.highlighted = ci.highlighted;
   in.num_candidates = (int)count;

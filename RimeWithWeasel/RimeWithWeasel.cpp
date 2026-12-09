@@ -42,7 +42,9 @@ static bool FillNovaData(RimeSessionId session_id, NovaData& nova) {
   nova.clear();
   nova.has_tree = NovaProperty(session_id, "nova_tree", 8192, nova.tree);
   nova.has_list = NovaProperty(session_id, "nova_list", 1024, nova.list);
-  if (!nova.has_tree && !nova.has_list) {
+  // 标点暂存：只有暂存前文、还没开始打下一句时（没有树也没有列表），仍按 Nova 面板显示前文。
+  NovaProperty(session_id, "nova_pending_prefix", 4096, nova.pending_prefix);
+  if (!nova.has_tree && !nova.has_list && nova.pending_prefix.empty()) {
     // 方案本身仍是 nova（例如五笔单字重码、标点符号表、自定义短语等普通列表场景）时，
     // 仍由 NovaRenderer 用同一套主题绘制，避免在普通白底小狼毫面板与深色 Nova 面板之间反复闪烁（nova-windows#23）。
     bool is_nova_schema = false;
@@ -455,6 +457,9 @@ bool RimeWithWeaselHandler::_NovaLeftShift(const KeyEvent& keyEvent,
         text = raw;
       if (text.empty())
         text = rime_api->get_input(session_id);
+      std::wstring pending;
+      if (NovaProperty(session_id, "nova_pending_prefix", 4096, pending))
+        m_nova_pending_commit += wtou8(pending);
       m_nova_pending_commit += text;
       rime_api->clear_composition(session_id);
     }
@@ -1679,6 +1684,10 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
         if (nova.has_map)
           body.append(L"ctx.nova.qp_map=")
               .append(escape_string(nova.qp_map))
+              .append(L"\n");
+        if (!nova.pending_prefix.empty())
+          body.append(L"ctx.nova.pending_prefix=")
+              .append(escape_string(nova.pending_prefix))
               .append(L"\n");
         if (nova.has_caret)
           body.append(L"ctx.nova.qp_caret=")
