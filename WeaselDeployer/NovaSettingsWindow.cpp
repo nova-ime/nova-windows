@@ -10,11 +10,13 @@
 #include <atlbase.h>
 #include <atlhost.h>
 #include <commctrl.h>
+#include <commdlg.h>
 #include <windowsx.h>
 #include "resource.h"
 #include <shellapi.h>
 #include <fstream>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -37,6 +39,7 @@ enum : int {
   IDC_PHRASE_HOTKEY = 145,
   IDC_PHRASE_HOTKEY_CLEAR = 146,
   IDC_PHRASE_HOTKEY_RESET = 147,
+  IDC_IMPORT_PHRASES = 148,
   IDC_AUX = 160,
   IDC_MANAGE = 161,
   IDC_OPTIONS_MANAGE = 162,
@@ -405,6 +408,7 @@ enum : int {
   IDC_SAVE = 306,
   IDC_CANCEL = 307,
   IDC_STATUS = 308,
+  IDC_IMPORT_FILE = 309,
 };
 
 struct Entry {
@@ -502,6 +506,241 @@ bool save_entries(State* st) {
                      MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
 }
 
+bool is_ascii_letters(const std::string& s) {
+  if (s.empty())
+    return false;
+  for (unsigned char c : s)
+    if (c < 'a' || c > 'z')
+      return false;
+  return true;
+}
+
+bool is_ascii_digits(const std::string& s) {
+  if (s.empty())
+    return false;
+  for (unsigned char c : s)
+    if (c < '0' || c > '9')
+      return false;
+  return true;
+}
+
+std::string sanitize_text(std::string s) {
+  for (char& ch : s)
+    if (ch == '\t' || ch == '\r' || ch == '\n')
+      ch = ' ';
+  return np::trim(s);
+}
+
+bool read_text_as_utf8(const std::filesystem::path& path,
+                       std::string* out,
+                       std::wstring* err) {
+  constexpr size_t kMaxBytes = 10u * 1024u * 1024u;
+  std::error_code ec;
+  const auto fsize = std::filesystem::file_size(path, ec);
+  if (!ec && fsize > kMaxBytes) {
+    if (err)
+      *err = L"短语文件不能超过 10 MB。";
+    return false;
+  }
+  std::string raw;
+  if (!np::read_file(path, &raw)) {
+    if (err)
+      *err = L"无法读取短语文件。";
+    return false;
+  }
+  if (raw.size() > kMaxBytes) {
+    if (err)
+      *err = L"短语文件不能超过 10 MB。";
+    return false;
+  }
+  const auto bytes_as_u16 = [](const std::string& b, bool be) -> std::wstring {
+    std::wstring w;
+    if (b.size() < 2)
+      return w;
+    w.reserve((b.size() - 2) / 2);
+    for (size_t i = 2; i + 1 < b.size(); i += 2) {
+      unsigned char b0 = static_cast<unsigned char>(b[i]);
+      unsigned char b1 = static_cast<unsigned char>(b[i + 1]);
+      wchar_t ch = be ? static_cast<wchar_t>((b0 << 8) | b1)
+                      : static_cast<wchar_t>(b0 | (b1 << 8));
+      w.push_back(ch);
+    }
+    return w;
+  };
+  if (raw.size() >= 2 && static_cast<unsigned char>(raw[0]) == 0xFF &&
+      static_cast<unsigned char>(raw[1]) == 0xFE) {
+    *out = w2u8(bytes_as_u16(raw, false));
+  } else if (raw.size() >= 2 && static_cast<unsigned char>(raw[0]) == 0xFE &&
+             static_cast<unsigned char>(raw[1]) == 0xFF) {
+    *out = w2u8(bytes_as_u16(raw, true));
+  } else {
+    if (raw.size() >= 3 && static_cast<unsigned char>(raw[0]) == 0xEF &&
+        static_cast<unsigned char>(raw[1]) == 0xBB &&
+        static_cast<unsigned char>(raw[2]) == 0xBF) {
+      raw.erase(0, 3);
+    }
+    if (np::valid_utf8(raw)) {
+      *out = std::move(raw);
+    } else {
+      constexpr UINT kCP_GB18030 = 54936;
+      auto decode_cp = [&](UINT cp) -> std::wstring {
+        if (raw.empty())
+          return {};
+        int n = MultiByteToWideChar(cp, MB_ERR_INVALID_CHARS, raw.c_str(),
+                                    (int)raw.size(), nullptr, 0);
+        if (n <= 0)
+          return {};
+        std::wstring ws(n, L'\0');
+        MultiByteToWideChar(cp, MB_ERR_INVALID_CHARS, raw.c_str(),
+                            (int)raw.size(), ws.data(), n);
+        return ws;
+      };
+      std::wstring ws = decode_cp(kCP_GB18030);
+      if (ws.empty())
+        ws = decode_cp(CP_ACP);
+      if (ws.empty() && !raw.empty()) {
+        if (err)
+          *err = L"无法识别文件编码（支持 UTF-8 / UTF-16 / GB18030）。";
+        return false;
+      }
+      *out = w2u8(ws);
+    }
+  }
+  return true;
+}
+
+void parse_imported_phrases(const std::string& utf8,
+                            std::vector<Entry>* out,
+                            int* skipped_out) {
+  int skipped = 0;
+  for (const auto& raw : np::split(utf8, '\n')) {
+    std::string line = raw;
+    if (!line.empty() && line.back() == '\r')
+      line.pop_back();
+    const std::string trimmed = np::trim(line);
+    if (trimmed.empty() || trimmed[0] == '#' || trimmed[0] == ';')
+      continue;
+    if (line.find('\t') != std::string::npos) {
+      const auto cols = np::split(line, '\t');
+      if (cols.size() >= 2) {
+        const std::string c1_code = np::lower(np::trim(cols[1]));
+        const std::string c0_text = sanitize_text(cols[0]);
+        if (is_ascii_letters(c1_code) && !c0_text.empty()) {
+          out->push_back({c1_code, c0_text});
+          continue;
+        }
+        const std::string c0_code = np::lower(np::trim(cols[0]));
+        const std::string c1_text = sanitize_text(cols[1]);
+        if (is_ascii_letters(c0_code) && !c1_text.empty()) {
+          out->push_back({c0_code, c1_text});
+          continue;
+        }
+      }
+      ++skipped;
+      continue;
+    }
+    const size_t eq = trimmed.find('=');
+    if (eq != std::string::npos) {
+      const std::string lhs = np::trim(trimmed.substr(0, eq));
+      const std::string rhs = sanitize_text(trimmed.substr(eq + 1));
+      std::string code_raw;
+      const size_t comma = lhs.find(',');
+      if (comma != std::string::npos) {
+        const std::string idx_part = np::trim(lhs.substr(comma + 1));
+        if (is_ascii_digits(idx_part))
+          code_raw = np::lower(np::trim(lhs.substr(0, comma)));
+      } else {
+        code_raw = np::lower(lhs);
+      }
+      if (is_ascii_letters(code_raw) && !rhs.empty()) {
+        out->push_back({code_raw, rhs});
+        continue;
+      }
+    }
+    ++skipped;
+  }
+  if (skipped_out)
+    *skipped_out = skipped;
+}
+
+int merge_entries(std::vector<Entry>* target,
+                  const std::vector<Entry>& incoming,
+                  int* dup_skipped) {
+  std::set<std::pair<std::string, std::string>> seen;
+  for (const auto& e : *target)
+    seen.insert({e.code, e.text});
+  int added = 0;
+  int dups = 0;
+  for (const auto& e : incoming) {
+    if (seen.insert({e.code, e.text}).second) {
+      target->push_back(e);
+      ++added;
+    } else {
+      ++dups;
+    }
+  }
+  if (dup_skipped)
+    *dup_skipped = dups;
+  return added;
+}
+
+bool pick_phrase_file(HWND owner, std::filesystem::path* out) {
+  wchar_t buf[MAX_PATH * 2] = {};
+  OPENFILENAMEW ofn = {};
+  ofn.lStructSize = sizeof(ofn);
+  ofn.hwndOwner = owner;
+  ofn.lpstrFilter =
+      L"短语文件 (*.txt;*.tsv;*.ini)\0*.txt;*.tsv;*.ini\0所有文件 (*.*)\0*.*\0";
+  ofn.lpstrFile = buf;
+  ofn.nMaxFile = (DWORD)std::size(buf);
+  ofn.lpstrTitle = L"选择自定义短语文件";
+  ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+  if (!GetOpenFileNameW(&ofn))
+    return false;
+  *out = std::filesystem::path(buf);
+  return true;
+}
+
+bool import_phrases_from_file(HWND owner, std::wstring* status_out) {
+  std::filesystem::path src;
+  if (!pick_phrase_file(owner, &src))
+    return false;
+  std::string utf8;
+  std::wstring err;
+  if (!read_text_as_utf8(src, &utf8, &err)) {
+    if (status_out)
+      *status_out = L"导入失败：" + err;
+    return true;
+  }
+  std::vector<Entry> incoming;
+  int invalid_skipped = 0;
+  parse_imported_phrases(utf8, &incoming, &invalid_skipped);
+  if (incoming.empty()) {
+    if (status_out)
+      *status_out =
+          L"未解析出有效短语（支持「短语<Tab>编码」「编码<Tab>短语」「编码=短语」）。";
+    return true;
+  }
+  State st;
+  st.file = WeaselUserDataPath() / L"nova_phrases.txt";
+  load_entries(&st);
+  int dup_skipped = 0;
+  const int added = merge_entries(&st.entries, incoming, &dup_skipped);
+  if (!save_entries(&st)) {
+    if (status_out)
+      *status_out = L"保存 nova_phrases.txt 失败。";
+    return true;
+  }
+  if (status_out) {
+    *status_out = L"已导入 " + std::to_wstring(added) + L" 条短语（跳过 " +
+                  std::to_wstring(invalid_skipped + dup_skipped) +
+                  L" 条重复或无效），现有共 " +
+                  std::to_wstring(st.entries.size()) +
+                  L" 条（2 秒内自动生效，无需重新加载）。";
+  }
+  return true;
+}
+
 void reload_list(State* st) {
   ListView_DeleteAllItems(st->list);
   for (int i = 0; i < (int)st->entries.size(); ++i) {
@@ -568,6 +807,34 @@ LRESULT CALLBACK dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           st->entries.erase(st->entries.begin() + sel);
           reload_list(st);
         }
+        return 0;
+      } else if (id == IDC_IMPORT_FILE) {
+        std::filesystem::path src;
+        if (!pick_phrase_file(hwnd, &src))
+          return 0;
+        std::string utf8;
+        std::wstring err;
+        if (!read_text_as_utf8(src, &utf8, &err)) {
+          SetWindowTextW(st->status, (L"导入失败：" + err).c_str());
+          return 0;
+        }
+        std::vector<Entry> incoming;
+        int invalid_skipped = 0;
+        parse_imported_phrases(utf8, &incoming, &invalid_skipped);
+        if (incoming.empty()) {
+          SetWindowTextW(
+              st->status,
+              L"未解析出有效短语（支持「短语<Tab>编码」「编码=短语」）。");
+          return 0;
+        }
+        int dup_skipped = 0;
+        const int added = merge_entries(&st->entries, incoming, &dup_skipped);
+        reload_list(st);
+        const std::wstring msg =
+            L"已导入 " + std::to_wstring(added) + L" 条（跳过 " +
+            std::to_wstring(invalid_skipped + dup_skipped) +
+            L" 条重复或无效），点「保存」生效。";
+        SetWindowTextW(st->status, msg.c_str());
         return 0;
       } else if (id == IDC_SAVE) {
         if (!save_entries(st)) {
@@ -666,6 +933,8 @@ int open_phrases_editor(HWND parent, HFONT font, int dpi) {
   st.status = mk(L"STATIC", L"", 0, 14, 282, 496, 20, phrases_dlg::IDC_STATUS);
   st.del_btn = mk(L"BUTTON", L"删除选中", BS_PUSHBUTTON | WS_TABSTOP, 14, 314,
                   96, 28, phrases_dlg::IDC_DEL);
+  mk(L"BUTTON", L"导入文件…", BS_PUSHBUTTON | WS_TABSTOP, 118, 314, 96, 28,
+     phrases_dlg::IDC_IMPORT_FILE);
   mk(L"BUTTON", L"取消", BS_PUSHBUTTON | WS_TABSTOP, 342, 314, 80, 28,
      phrases_dlg::IDC_CANCEL);
   mk(L"BUTTON", L"保存", BS_DEFPUSHBUTTON | WS_TABSTOP, 430, 314, 80, 28,
@@ -804,8 +1073,8 @@ void build() {
 
   // 高级
   label(kAdvancedPage,
-        L"打字未上屏时按即时造短语快捷键，可一键把当前首选词存为自定义短语（弹窗填编码，回车即生效）。"
-        L"进阶配置可编辑设置文件夹里的 nova.custom.yaml 后点「重新加载设置」。",
+        L"打字未上屏时按即时造短语快捷键，可一键把当前首选词存为自定义短语；"
+        L"也可点「导入短语文件…」批量导入，或点「自定义短语…」管理。",
         x, top, wd, 40);
   label(kAdvancedPage, L"即时造短语快捷键：", x, top + 48, 130, 22);
   g->phrase_hotkey_btn = add(
@@ -818,13 +1087,15 @@ void build() {
   add(kAdvancedPage, L"BUTTON", L"恢复默认", BS_PUSHBUTTON | WS_TABSTOP,
       x + 358, top + 44, 78, 28, IDC_PHRASE_HOTKEY_RESET);
   add(kAdvancedPage, L"BUTTON", L"自定义短语…", BS_PUSHBUTTON | WS_TABSTOP,
-      x, top + 82, 130, 30, IDC_PHRASES);
+      x, top + 82, 120, 30, IDC_PHRASES);
+  add(kAdvancedPage, L"BUTTON", L"导入短语文件…", BS_PUSHBUTTON | WS_TABSTOP,
+      x + 128, top + 82, 132, 30, IDC_IMPORT_PHRASES);
   add(kAdvancedPage, L"BUTTON", L"打开设置文件夹", BS_PUSHBUTTON | WS_TABSTOP,
-      x + 140, top + 82, 140, 30, IDC_OPEN_DIR);
+      x, top + 120, 140, 30, IDC_OPEN_DIR);
   g->reload = add(kAdvancedPage, L"BUTTON", L"重新加载设置",
-                  BS_PUSHBUTTON | WS_TABSTOP, x + 290, top + 82, 130, 30,
+                  BS_PUSHBUTTON | WS_TABSTOP, x + 148, top + 120, 130, 30,
                   IDC_RELOAD);
-  g->reload_status = label(kAdvancedPage, L"", x, top + 120, wd, 30);
+  g->reload_status = label(kAdvancedPage, L"", x, top + 158, wd, 36);
 
   // 反馈问题：导出日志（NovaLogExport.cpp）。
   label(kAdvancedPage,
@@ -832,10 +1103,10 @@ void build() {
         L"各项设置）打成一个 zip 放到桌面，提 GitHub issue 时附上。"
         L"日志里出现的词、用户目录路径和机器名会被抹掉；用户词库和打过的字"
         L"不导出。发之前可以先解压看一遍。",
-        x, top + 160, wd, 64);
+        x, top + 202, wd, 64);
   add(kAdvancedPage, L"BUTTON", L"导出日志", BS_PUSHBUTTON | WS_TABSTOP, x,
-      top + 232, 160, 30, IDC_EXPORT_LOGS);
-  g->export_status = label(kAdvancedPage, L"", x, top + 274, wd, 60);
+      top + 274, 160, 30, IDC_EXPORT_LOGS);
+  g->export_status = label(kAdvancedPage, L"", x, top + 316, wd, 60);
 
   // 关于
   label(kAboutPage, L"Nova 星语输入法", x, top, wd, 24, true);
@@ -939,7 +1210,8 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             nova::format_add_phrase_hotkey(nova::add_phrase_hotkey()).c_str());
       } else if (id == IDC_PHRASE_HOTKEY_RESET) {
         g->recording_phrase_hotkey = false;
-        nova::set_add_phrase_hotkey('P', MOD_CONTROL | MOD_ALT);
+        nova::set_add_phrase_hotkey(nova::AddPhraseHotkey::kDefaultVk,
+                                    nova::AddPhraseHotkey::kDefaultMod);
         SetWindowTextW(
             g->phrase_hotkey_btn,
             nova::format_add_phrase_hotkey(nova::add_phrase_hotkey()).c_str());
@@ -951,6 +1223,11 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
               (L"已保存 " + std::to_wstring(saved) +
                L" 条自定义短语（2 秒内自动生效，无需重新加载）。")
                   .c_str());
+        }
+      } else if (id == IDC_IMPORT_PHRASES) {
+        std::wstring status_msg;
+        if (phrases_dlg::import_phrases_from_file(hwnd, &status_msg)) {
+          SetWindowTextW(g->reload_status, status_msg.c_str());
         }
       } else if (id == IDC_OPEN_DIR) {
         ShellExecuteW(NULL, L"open", WeaselUserDataPath().c_str(), NULL, NULL,

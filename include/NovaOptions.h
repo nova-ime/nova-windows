@@ -366,10 +366,12 @@ inline void check_menu(HMENU menu) {
                   MF_BYCOMMAND | (toggle(t) ? MF_CHECKED : MF_UNCHECKED));
 }
 
-// 即时造短语快捷键（仅在预编辑态生效；vk == 0 表示禁用；默认 Ctrl+Alt+P）。
+// 即时造短语快捷键（仅在预编辑态生效；vk == 0 表示禁用；默认 Ctrl+Shift+;，避开 Alt 防误唤菜单快捷键提示）。
 struct AddPhraseHotkey {
-  UINT vk = 'P';
-  UINT mod = MOD_CONTROL | MOD_ALT;
+  static constexpr UINT kDefaultVk = VK_OEM_1;
+  static constexpr UINT kDefaultMod = MOD_CONTROL | MOD_SHIFT;
+  UINT vk = kDefaultVk;
+  UINT mod = kDefaultMod;
   bool enabled() const { return vk != 0 && (mod & (MOD_CONTROL | MOD_ALT)) != 0; }
 };
 
@@ -416,12 +418,29 @@ inline std::wstring format_add_phrase_hotkey(const AddPhraseHotkey& hk) {
   if ((hk.vk >= 'A' && hk.vk <= 'Z') || (hk.vk >= '0' && hk.vk <= '9')) {
     s.push_back(static_cast<wchar_t>(hk.vk));
   } else {
-    wchar_t buf[32] = {};
-    UINT sc = MapVirtualKeyW(hk.vk, MAPVK_VK_TO_VSC);
-    if (GetKeyNameTextW(static_cast<LONG>(sc << 16), buf, 32) > 0)
-      s += buf;
-    else
-      s += L"VK(" + std::to_wstring(hk.vk) + L")";
+    const wchar_t* oem = nullptr;
+    switch (hk.vk) {
+      case VK_OEM_1: oem = L";"; break;
+      case VK_OEM_7: oem = L"'"; break;
+      case VK_OEM_COMMA: oem = L","; break;
+      case VK_OEM_PERIOD: oem = L"."; break;
+      case VK_OEM_2: oem = L"/"; break;
+      case VK_OEM_MINUS: oem = L"-"; break;
+      case VK_OEM_PLUS: oem = L"="; break;
+      case VK_OEM_4: oem = L"["; break;
+      case VK_OEM_6: oem = L"]"; break;
+      default: break;
+    }
+    if (oem) {
+      s += oem;
+    } else {
+      wchar_t buf[32] = {};
+      UINT sc = MapVirtualKeyW(hk.vk, MAPVK_VK_TO_VSC);
+      if (GetKeyNameTextW(static_cast<LONG>(sc << 16), buf, 32) > 0)
+        s += buf;
+      else
+        s += L"VK(" + std::to_wstring(hk.vk) + L")";
+    }
   }
   return s;
 }

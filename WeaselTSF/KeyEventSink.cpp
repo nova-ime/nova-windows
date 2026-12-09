@@ -170,8 +170,8 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
 
   if (_NovaCapsShift(wParam, lParam, pfEaten))
     return;
-  // 即时造短语快捷键：仅在预编辑态生效，由独立进程 WeaselDeployer.exe /addphrase 弹极简小窗。
-  if (_status.composing && (lParam & 0x80000000) == 0 && _cand) {
+  // 即时造短语快捷键：仅在预编辑态生效，经 IPC 由服务端（脱离宿主沙箱）启动 WeaselDeployer.exe /addphrase。
+  if ((_status.composing || _IsComposing()) && (lParam & 0x80000000) == 0) {
     const auto hk = nova::add_phrase_hotkey();
     if (hk.enabled() && static_cast<UINT>(wParam) == hk.vk) {
       UINT cur_mod = 0;
@@ -182,36 +182,10 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
       if (_lpbKeyState[VK_SHIFT] & 0x80)
         cur_mod |= MOD_SHIFT;
       if (cur_mod == (hk.mod & (MOD_CONTROL | MOD_ALT | MOD_SHIFT))) {
-        const std::wstring wtext = _cand->FirstCandidateText();
-        if (!wtext.empty()) {
-          wchar_t tmp_dir[MAX_PATH] = {}, tmp_file[MAX_PATH] = {}, mod_path[MAX_PATH] = {};
-          if (GetTempPathW(MAX_PATH, tmp_dir) > 0 &&
-              GetTempFileNameW(tmp_dir, L"nvp", 0, tmp_file) > 0 &&
-              GetModuleFileNameW(g_hInst, mod_path, MAX_PATH) > 0) {
-            int n = WideCharToMultiByte(CP_UTF8, 0, wtext.c_str(), (int)wtext.size(),
-                                        nullptr, 0, nullptr, nullptr);
-            if (n > 0) {
-              std::string u8(n, '\0');
-              WideCharToMultiByte(CP_UTF8, 0, wtext.c_str(), (int)wtext.size(),
-                                  u8.data(), n, nullptr, nullptr);
-              HANDLE hf = CreateFileW(tmp_file, GENERIC_WRITE, 0, nullptr,
-                                      CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-              if (hf != INVALID_HANDLE_VALUE) {
-                DWORD written = 0;
-                WriteFile(hf, u8.data(), static_cast<DWORD>(u8.size()), &written, nullptr);
-                CloseHandle(hf);
-              }
-            }
-            std::wstring dir(mod_path);
-            size_t slash = dir.find_last_of(L"\\/");
-            if (slash != std::wstring::npos)
-              dir.resize(slash + 1);
-            std::wstring exe = dir + L"WeaselDeployer.exe";
-            std::wstring params = L"/addphrase \"" + std::wstring(tmp_file) + L"\"";
-            ShellExecuteW(NULL, L"open", exe.c_str(), params.c_str(), NULL, SW_SHOWNORMAL);
-            *pfEaten = TRUE;
-            return;
-          }
+        ::AllowSetForegroundWindow(ASFW_ANY);
+        if (m_client.NovaAction(weasel::NOVA_ACT_ADD_PHRASE, 0)) {
+          *pfEaten = TRUE;
+          return;
         }
       }
     }

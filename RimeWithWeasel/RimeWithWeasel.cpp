@@ -563,6 +563,52 @@ bool RimeWithWeaselHandler::NovaAction(int kind,
       rime_api->set_property(session, "nova_idle_fired", "1");
       res = rime_api->process_key(session, kKeyF20, 0);
       break;
+    case NOVA_ACT_ADD_PHRASE: {
+      RimeContext ctx = {0};
+      RIME_STRUCT_INIT(RimeContext, ctx);
+      std::string top_text;
+      if (rime_api->get_context(session, &ctx)) {
+        if (ctx.menu.num_candidates > 0 && ctx.menu.candidates[0].text) {
+          top_text = ctx.menu.candidates[0].text;
+        }
+        rime_api->free_context(&ctx);
+      }
+      if (!top_text.empty()) {
+        wchar_t tmp_dir[MAX_PATH] = {}, tmp_file[MAX_PATH] = {}, mod_path[MAX_PATH] = {};
+        if (GetTempPathW(MAX_PATH, tmp_dir) > 0 &&
+            GetTempFileNameW(tmp_dir, L"nvp", 0, tmp_file) > 0 &&
+            GetModuleFileNameW(NULL, mod_path, MAX_PATH) > 0) {
+          HANDLE hf = CreateFileW(tmp_file, GENERIC_WRITE, 0, nullptr,
+                                  CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+          if (hf != INVALID_HANDLE_VALUE) {
+            DWORD written = 0;
+            WriteFile(hf, top_text.data(), static_cast<DWORD>(top_text.size()),
+                      &written, nullptr);
+            CloseHandle(hf);
+          }
+          std::wstring dir(mod_path);
+          size_t slash = dir.find_last_of(L"\\/");
+          if (slash != std::wstring::npos)
+            dir.resize(slash + 1);
+          std::wstring exe = dir + L"WeaselDeployer.exe";
+          std::wstring cmdline =
+              L"\"" + exe + L"\" /addphrase \"" + std::wstring(tmp_file) + L"\"";
+          STARTUPINFOW si = {sizeof(si)};
+          PROCESS_INFORMATION pi = {};
+          if (CreateProcessW(exe.c_str(), cmdline.data(), nullptr, nullptr,
+                             FALSE, 0, nullptr, dir.c_str(), &si, &pi)) {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            res = true;
+          } else {
+            DeleteFileW(tmp_file);
+            LOG(ERROR) << "Nova: failed to launch WeaselDeployer /addphrase, err="
+                       << GetLastError();
+          }
+        }
+      }
+      break;
+    }
     default:
       return false;
   }

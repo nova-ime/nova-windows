@@ -485,8 +485,10 @@ DWORD ServerImpl::OnNovaAction(WEASEL_IPC_COMMAND uMsg,
       *channel << msg;
       return true;
     };
-    m_pRequestHandler->NovaAction((int)(wParam >> 24), (int)(wParam & 0xffffff),
-                                  lParam, eat);
+    return m_pRequestHandler->NovaAction((int)(wParam >> 24),
+                                         (int)(wParam & 0xffffff), lParam, eat)
+               ? 1
+               : 0;
   }
   return 0;
 }
