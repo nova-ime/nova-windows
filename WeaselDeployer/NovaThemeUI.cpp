@@ -1178,7 +1178,8 @@ void BuildPage(HWND parent,
                int x,
                int y,
                int w,
-               std::vector<HWND>* controls) {
+               std::vector<HWND>* controls,
+               std::vector<HWND>* hints) {
   Page& p = g_page;
   p.parent = parent;
   p.fonts = fonts;
@@ -1220,10 +1221,12 @@ void BuildPage(HWND parent,
   y += 34;
   p.message = keep(m.make(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, x, y, w, 20));
   y += 22;
-  keep(m.make(L"STATIC",
-              L"主题包括颜色、字体、字号和形状。主题文件在设置文件夹的 "
-              L"nova_themes 里，也可以直接用编辑器改。",
-              SS_LEFT, x, y, w, 36));
+  HWND about = keep(m.make(L"STATIC",
+                           L"主题包括颜色、字体、字号和形状。主题文件在设置文件夹的 "
+                           L"nova_themes 里，也可以直接用编辑器改。",
+                           SS_LEFT, x, y, w, 36));
+  if (hints)
+    hints->push_back(about);
 
   if (!g_parent_proc)
     g_parent_proc = (WNDPROC)SetWindowLongPtrW(parent, GWLP_WNDPROC,

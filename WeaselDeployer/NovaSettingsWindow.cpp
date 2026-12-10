@@ -29,7 +29,7 @@ constexpr wchar_t kClass[] = L"NovaSettingsWindow";
 constexpr UINT_PTR kTimer = 1;
 
 enum : int {
-  IDC_TAB = 100,
+  IDC_PAGE = 101,     // 101…106，顶上一排页签（kPageCount 个）
   IDC_TOGGLE = 120,  // 120…122，顺序同 nova::kToggles 前 3 项（全角、英文标点、中英混输）
   IDC_OPEN_DIR = 140,
   IDC_RELOAD = 141,
@@ -59,10 +59,37 @@ enum Page {
   kPageCount
 };
 
+// 配色和「插件中心」（NovaPlugins/NovaPluginsAppWindow.cpp 的 ThemePalette 浅色）一致：
+// 顶上页签区浅灰底，内容区白底，1px 分隔线，说明文字浅灰，主操作按钮蓝色。这一版只做浅色。
+struct Palette {
+  COLORREF header_bg = RGB(0xF6, 0xF8, 0xFA);
+  COLORREF content_bg = RGB(0xFF, 0xFF, 0xFF);
+  COLORREF divider = RGB(0xE2, 0xE8, 0xF0);
+  COLORREF text_primary = RGB(0x0F, 0x17, 0x2A);
+  COLORREF text_secondary = RGB(0x47, 0x55, 0x69);
+  COLORREF text_muted = RGB(0x64, 0x74, 0x8B);
+  COLORREF accent = RGB(0x25, 0x63, 0xEB);
+  COLORREF accent_hover = RGB(0x1D, 0x4E, 0xD8);
+  COLORREF accent_text = RGB(0xFF, 0xFF, 0xFF);
+  COLORREF tab_idle_bg = RGB(0xEB, 0xEF, 0xF4);
+  COLORREF tab_active_bg = RGB(0xFF, 0xFF, 0xFF);
+  COLORREF tab_active_border = RGB(0xCB, 0xD5, 0xE1);
+};
+
+// 顶上页签区的几何（96 dpi 逻辑单位）：页签 y = kStripY，高 kStripH；分隔线在 kStripLine；
+// 各页内容从 kTop（见下）开始。
+constexpr int kStripY = 8, kStripH = 30, kStripLine = 46;
+constexpr int kPageButtonW = 76, kPageButtonGap = 6;
+
 struct Window {
   HWND hwnd = NULL;
-  HWND tab = NULL;
+  HWND page_buttons[kPageCount] = {};
   HFONT font = NULL, bold = NULL;
+  Palette pal;
+  HBRUSH br_header = NULL, br_content = NULL, br_divider = NULL;
+  std::set<HWND> dividers;  // 1px 分隔线（空文字的 STATIC，用 br_divider 涂底）
+  std::set<HWND> muted;     // 说明文字，用 text_muted
+  HWND layout_div_aux = NULL, layout_div_manage = NULL;  // 「输入方式」页的两条分隔线，由 place_layout_page 摆
   int dpi = 96;
   int page = kLayoutPage;
   std::vector<HWND> pages[kPageCount];
@@ -157,8 +184,25 @@ void move(HWND c, int x, int y, int w, int h) {
                SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
+// 小节之间的 1px 分隔线：空文字的 STATIC，WM_CTLCOLORSTATIC 里用分隔线颜色涂底。
+HWND divider(Page page, int x, int y, int w) {
+  HWND c = add(page, L"STATIC", L"", SS_LEFT, x, y, w, 1);
+  g->dividers.insert(c);
+  return c;
+}
+
+// 说明文字：浅灰。
+HWND mute(HWND c) {
+  g->muted.insert(c);
+  return c;
+}
+
 void show_page(int page) {
   g->page = page;
+  // 页签是自绘按钮，选中的那个样子不同，切页时全部重画。
+  for (HWND b : g->page_buttons)
+    if (b)
+      InvalidateRect(b, NULL, FALSE);
   for (int p = 0; p < kPageCount; ++p)
     for (HWND c : g->pages[p])
       ShowWindow(c, p == page ? SW_SHOW : SW_HIDE);
@@ -172,7 +216,6 @@ void show_page(int page) {
 }
 
 void select_page(int page) {
-  TabCtrl_SetCurSel(g->tab, page);
   show_page(page);
 }
 
@@ -182,7 +225,7 @@ std::wstring w(const std::string& s) {
 
 // MARK: - 输入方式
 
-constexpr int kX = 28, kTop = 48, kW = 460;
+constexpr int kX = 28, kTop = 58, kW = 460;
 
 // 打法：开着的双拼插件和全拼（全拼不是插件，总列出来，排在自然码、小鹤、微软、搜狗后面）。
 struct LayoutItem {
@@ -225,7 +268,9 @@ void place_layout_page() {
   }
   y += 4;
   move(g->layout_hint, kX, y, kW, 40);
-  y += 48;
+  y += 44;
+  move(g->layout_div_aux, kX, y, kW, 1);
+  y += 10;
   move(g->aux_title, kX, y, kW, 20);
   y += 24;
   move(g->aux_desc, kX, y, kW, 40);
@@ -238,7 +283,9 @@ void place_layout_page() {
     move(g->stages[i], kX + 8 + (i % 3) * 150, y + (i / 3) * 22, 145, 20);
   y += 48;
   move(g->status, kX, y, kW, 40);
-  y += 44;
+  y += 40;
+  move(g->layout_div_manage, kX, y, kW, 1);
+  y += 10;
   move(g->manage_hint, kX, y, kW, 40);
   y += 44;
   move(g->manage, kX, y, 136, 28);
@@ -972,18 +1019,19 @@ void sync_options() {
 void build() {
   RECT rc;
   GetClientRect(g->hwnd, &rc);
-  g->tab = CreateWindowExW(0, WC_TABCONTROLW, L"",
-                           WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, g->px(8),
-                           g->px(8), rc.right - g->px(16),
-                           rc.bottom - g->px(16), g->hwnd,
-                           (HMENU)(INT_PTR)IDC_TAB, GetModuleHandle(NULL), NULL);
-  SendMessageW(g->tab, WM_SETFONT, (WPARAM)g->font, TRUE);
+  // 顶上一排页签：自绘按钮（draw_page_button），样子和插件中心的页签一样，在窗口里居中。
+  // 用 Tab 键可以走到页签上，空格或回车切页。
   const wchar_t* titles[kPageCount] = {L"输入方式", L"选项", L"外观",
                                        L"使用说明", L"高级", L"关于"};
+  const int client_w = MulDiv(rc.right, 96, g->dpi);
+  const int strip_w = kPageCount * kPageButtonW + (kPageCount - 1) * kPageButtonGap;
+  const int strip_x = (client_w - strip_w) / 2;
   for (int i = 0; i < kPageCount; ++i) {
-    TCITEMW item = {TCIF_TEXT};
-    item.pszText = (LPWSTR)titles[i];
-    TabCtrl_InsertItem(g->tab, i, &item);
+    g->page_buttons[i] = create(
+        L"BUTTON", titles[i],
+        WS_VISIBLE | BS_OWNERDRAW | WS_TABSTOP | (i == 0 ? WS_GROUP : 0),
+        strip_x + i * (kPageButtonW + kPageButtonGap), kStripY, kPageButtonW,
+        kStripH, IDC_PAGE + i);
   }
 
   const int x = kX, top = kTop, wd = kW;
@@ -991,17 +1039,21 @@ void build() {
   // 输入方式：打法（开着的双拼插件和全拼）、辅助码（开着的辅助码插件），更多方案在「插件」页打开。
   // 位置由 place_layout_page 按打法的个数排。
   g->layout_title = label(kLayoutPage, L"打法", x, top, wd, 20, true);
-  g->layout_hint = label(
+  // 页签自成一组（方向键只在页签之间走）：页签后面建的第一个控件开始新的一组。
+  SetWindowLongPtrW(g->layout_title, GWL_STYLE,
+                    GetWindowLongPtrW(g->layout_title, GWL_STYLE) | WS_GROUP);
+  g->layout_hint = mute(label(
       kLayoutPage,
       L"马上生效。双拼和全拼学到的词互通，切换不会丢。托盘菜单「输入方式」里也能换"
       L"自然码、小鹤、微软、搜狗和全拼。",
-      x, top, wd, 40);
+      x, top, wd, 40));
+  g->layout_div_aux = divider(kLayoutPage, x, top, wd);
   g->aux_title = label(kLayoutPage, L"辅助码", x, top, wd, 20, true);
-  g->aux_desc = label(
+  g->aux_desc = mute(label(
       kLayoutPage,
       L"音节后打两个大写字母筛字，全拼也能用（niRE、ni`re 都是「你」）。"
       L"换了以后要在本机重新编译一次词库，约一分钟，期间照常打字。",
-      x, top, wd, 40);
+      x, top, wd, 40));
   g->aux = add(kLayoutPage, WC_COMBOBOXW, L"",
                CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP | WS_GROUP, x + 8, top,
                240, 300, IDC_AUX);
@@ -1010,12 +1062,14 @@ void build() {
   for (int i = 0; i < nova_aux::kStageCount; ++i)
     g->stages[i] = label(kLayoutPage, nova_aux::kStages[i], x, top, 145);
   g->status = label(kLayoutPage, L"", x, top, wd, 40);
-  g->manage_hint = label(
+  g->layout_div_manage = divider(kLayoutPage, x, top, wd);
+  g->manage_hint = mute(label(
       kLayoutPage,
       L"双拼简拼、邻键/顺序纠错、模糊音、五笔/小众双拼、更多辅助码与键位均可在「Nova 插件中心」在线一键安装",
-      x, top, wd, 40);
+      x, top, wd, 40));
+  // 主操作按钮：蓝色自绘（draw_accent_button）。
   g->manage = add(kLayoutPage, L"BUTTON", L"打开插件中心…",
-                  BS_PUSHBUTTON | WS_TABSTOP | WS_GROUP, x, top, 136, 28,
+                  BS_OWNERDRAW | WS_TABSTOP | WS_GROUP, x, top, 136, 28,
                   IDC_MANAGE);
 
   // 选项：保留最核心的输入行为开关，其余高阶能力均通过「Nova 插件中心」按需安装。
@@ -1033,13 +1087,15 @@ void build() {
     y += 26;
   }
   y += 12;
-  label(kOptionsPage,
-        L"双拼简拼、邻键/顺序纠错、模糊音、五笔/小众双拼、更多辅助码与键位均可在「Nova 插件中心」在线一键安装",
-        x, y, wd, 40);
+  mute(label(kOptionsPage,
+             L"双拼简拼、邻键/顺序纠错、模糊音、五笔/小众双拼、更多辅助码与键位均可在「Nova 插件中心」在线一键安装",
+             x, y, wd, 40));
   y += 44;
-  add(kOptionsPage, L"BUTTON", L"打开插件中心…", BS_PUSHBUTTON | WS_TABSTOP, x, y,
+  add(kOptionsPage, L"BUTTON", L"打开插件中心…", BS_OWNERDRAW | WS_TABSTOP, x, y,
       136, 28, IDC_OPTIONS_MANAGE);
-  y += 44;
+  y += 40;
+  divider(kOptionsPage, x, y, wd);
+  y += 12;
   // 输入框与按键：前端自己处理的开关（nova-macos#26、#27），都默认关。
   label(kOptionsPage, L"输入框与按键", x, y, wd, 20, true);
   y += 24;
@@ -1053,29 +1109,35 @@ void build() {
                       BS_AUTOCHECKBOX | WS_TABSTOP, x, y, wd, 24,
                       IDC_CAPS_SHIFT);
   y += 30;
-  label(kOptionsPage, L"中英切换：单按 Shift。", x, y, wd, 20);
+  divider(kOptionsPage, x, y, wd);
+  y += 12;
+  mute(label(kOptionsPage, L"中英切换：单按 Shift。", x, y, wd, 20));
 
   // 外观：主题选择和编辑器，见 NovaThemeUI.cpp。
   nova_theme_ui::Fonts fonts;
   fonts.normal = g->font;
   fonts.bold = g->bold;
   fonts.dpi = g->dpi;
+  std::vector<HWND> theme_hints;
   nova_theme_ui::BuildPage(g->hwnd, fonts, x, top, wd,
-                           &g->pages[kAppearancePage]);
+                           &g->pages[kAppearancePage], &theme_hints);
+  for (HWND h : theme_hints)
+    mute(h);
 
   // 使用说明：用系统自带的网页控件显示安装目录里的 help.html。
   const std::wstring url = L"file:///" + help_path().wstring();
-  g->help = add(kHelpPage, L"AtlAxWin", url.c_str(), WS_VSCROLL, 16, 40,
-                MulDiv(rc.right, 96, g->dpi) - 32,
-                MulDiv(rc.bottom, 96, g->dpi) - 90);
+  // 从页签下面的分隔线往下 8 开始，底下留出按钮那一行。
+  g->help = add(kHelpPage, L"AtlAxWin", url.c_str(), WS_VSCROLL, 16,
+                kStripLine + 8, MulDiv(rc.right, 96, g->dpi) - 32,
+                MulDiv(rc.bottom, 96, g->dpi) - (kStripLine + 8) - 52);
   add(kHelpPage, L"BUTTON", L"在浏览器里打开", BS_PUSHBUTTON | WS_TABSTOP,
       16, MulDiv(rc.bottom, 96, g->dpi) - 44, 140, 28, IDC_OPEN_HELP);
 
   // 高级
-  label(kAdvancedPage,
-        L"打字未上屏时按即时造短语快捷键，可一键把当前首选词存为自定义短语；"
-        L"也可点「导入短语文件…」批量导入，或点「自定义短语…」管理。",
-        x, top, wd, 40);
+  mute(label(kAdvancedPage,
+             L"打字未上屏时按即时造短语快捷键，可一键把当前首选词存为自定义短语；"
+             L"也可点「导入短语文件…」批量导入，或点「自定义短语…」管理。",
+             x, top, wd, 40));
   label(kAdvancedPage, L"即时造短语快捷键：", x, top + 48, 130, 22);
   g->phrase_hotkey_btn = add(
       kAdvancedPage, L"BUTTON",
@@ -1097,16 +1159,17 @@ void build() {
                   IDC_RELOAD);
   g->reload_status = label(kAdvancedPage, L"", x, top + 158, wd, 36);
 
+  divider(kAdvancedPage, x, top + 198, wd);
   // 反馈问题：导出日志（NovaLogExport.cpp）。
-  label(kAdvancedPage,
-        L"出了问题可以导出日志：把最近 7 天的日志和系统信息（版本、显示器、"
-        L"各项设置）打成一个 zip 放到桌面，提 GitHub issue 时附上。"
-        L"日志里出现的词、用户目录路径和机器名会被抹掉；用户词库和打过的字"
-        L"不导出。发之前可以先解压看一遍。",
-        x, top + 202, wd, 64);
+  mute(label(kAdvancedPage,
+             L"出了问题可以导出日志：把最近 7 天的日志和系统信息（版本、显示器、"
+             L"各项设置）打成一个 zip 放到桌面，提 GitHub issue 时附上。"
+             L"日志里出现的词、用户目录路径和机器名会被抹掉；用户词库和打过的字"
+             L"不导出。发之前可以先解压看一遍。",
+             x, top + 210, wd, 64));
   add(kAdvancedPage, L"BUTTON", L"导出日志", BS_PUSHBUTTON | WS_TABSTOP, x,
-      top + 274, 160, 30, IDC_EXPORT_LOGS);
-  g->export_status = label(kAdvancedPage, L"", x, top + 316, wd, 60);
+      top + 282, 160, 30, IDC_EXPORT_LOGS);
+  g->export_status = label(kAdvancedPage, L"", x, top + 324, wd, 60);
 
   // 关于
   label(kAboutPage, L"Nova 星语输入法", x, top, wd, 24, true);
@@ -1130,22 +1193,114 @@ void build() {
   };
   const std::wstring ver =
       L"版本 " + read_installed_version() + L"（Windows x64）";
-  label(kAboutPage, ver.c_str(), x, top + 28, wd, 20);
+  mute(label(kAboutPage, ver.c_str(), x, top + 28, wd, 20));
   label(kAboutPage,
         L"整句盲打，一次打对；偶尔打错，按一两个键就能改。\n"
         L"模型装在本地，打字时不联网，打过的字只留在你的电脑上。",
         x, top + 60, wd, 44);
-  label(kAboutPage,
-        L"引擎：Rime（小狼毫分支）+ 本地 GPT-2 中文模型\n"
-        L"许可：GPL-3.0 开源\n"
-        L"QQ 交流群：1130358110",
-        x, top + 116, wd, 66);
+  divider(kAboutPage, x, top + 110, wd);
+  mute(label(kAboutPage,
+             L"引擎：Rime（小狼毫分支）+ 本地 GPT-2 中文模型\n"
+             L"许可：GPL-3.0 开源\n"
+             L"QQ 交流群：1130358110",
+             x, top + 122, wd, 66));
   add(kAboutPage, L"BUTTON", L"打开 GitHub 项目主页",
-      BS_PUSHBUTTON | WS_TABSTOP, x, top + 196, 180, 30, IDC_OPEN_GITHUB);
+      BS_PUSHBUTTON | WS_TABSTOP, x, top + 202, 180, 30, IDC_OPEN_GITHUB);
 
   sync_options();
   refresh_all();
   select_page(kLayoutPage);
+}
+
+// MARK: - 绘制（和插件中心 NovaPluginsAppWindow.cpp 的页签、主按钮画法一样）
+
+void fill_round_rect(HDC dc,
+                     const RECT& rc,
+                     int radius,
+                     COLORREF fill,
+                     COLORREF border,
+                     bool draw_border) {
+  HBRUSH br = CreateSolidBrush(fill);
+  HPEN pen = draw_border ? CreatePen(PS_SOLID, 1, border)
+                         : static_cast<HPEN>(GetStockObject(NULL_PEN));
+  HGDIOBJ old_br = SelectObject(dc, br);
+  HGDIOBJ old_pen = SelectObject(dc, pen);
+  RoundRect(dc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
+  SelectObject(dc, old_br);
+  SelectObject(dc, old_pen);
+  DeleteObject(br);
+  if (draw_border)
+    DeleteObject(pen);
+}
+
+void draw_focus(const DRAWITEMSTRUCT* dis) {
+  if ((dis->itemState & ODS_FOCUS) && !(dis->itemState & ODS_NOFOCUSRECT)) {
+    RECT f = dis->rcItem;
+    InflateRect(&f, -g->px(3), -g->px(3));
+    DrawFocusRect(dis->hDC, &f);
+  }
+}
+
+// 顶上的页签：选中的白底、细边框、底部一条蓝色指示线；没选中的浅灰底。
+void draw_page_button(const DRAWITEMSTRUCT* dis, int page) {
+  const RECT& rc = dis->rcItem;
+  wchar_t buf[64] = {};
+  GetWindowTextW(dis->hwndItem, buf, static_cast<int>(std::size(buf)));
+  FillRect(dis->hDC, &rc, g->br_header);
+  SetBkMode(dis->hDC, TRANSPARENT);
+  const bool active = page == g->page;
+  const COLORREF bg = active ? g->pal.tab_active_bg : g->pal.tab_idle_bg;
+  fill_round_rect(dis->hDC, rc, g->px(7), bg, g->pal.tab_active_border, active);
+  if (active) {
+    RECT ind = {rc.left + g->px(16), rc.bottom - g->px(3),
+                rc.right - g->px(16), rc.bottom - 1};
+    fill_round_rect(dis->hDC, ind, g->px(2), g->pal.accent, g->pal.accent, false);
+  }
+  HGDIOBJ old_f = SelectObject(dis->hDC, active ? g->bold : g->font);
+  SetTextColor(dis->hDC, active ? g->pal.text_primary : g->pal.text_secondary);
+  RECT tr = rc;
+  DrawTextW(dis->hDC, buf, -1, &tr,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+  SelectObject(dis->hDC, old_f);
+  draw_focus(dis);
+}
+
+// 主操作按钮（打开插件中心…）：蓝色圆角。
+void draw_accent_button(const DRAWITEMSTRUCT* dis) {
+  const RECT& rc = dis->rcItem;
+  const bool disabled = (dis->itemState & ODS_DISABLED) != 0;
+  const bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+  wchar_t buf[64] = {};
+  GetWindowTextW(dis->hwndItem, buf, static_cast<int>(std::size(buf)));
+  FillRect(dis->hDC, &rc, g->br_content);
+  SetBkMode(dis->hDC, TRANSPARENT);
+  const COLORREF bg = disabled ? g->pal.tab_idle_bg
+                               : (pressed ? g->pal.accent_hover : g->pal.accent);
+  const COLORREF fg = disabled ? g->pal.text_muted : g->pal.accent_text;
+  fill_round_rect(dis->hDC, rc, g->px(7), bg, bg, false);
+  HGDIOBJ old_f = SelectObject(dis->hDC, g->bold);
+  SetTextColor(dis->hDC, fg);
+  RECT tr = rc;
+  DrawTextW(dis->hDC, buf, -1, &tr,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+  SelectObject(dis->hDC, old_f);
+  draw_focus(dis);  // 键盘焦点：虚线框（异或画，蓝底上也看得见）
+}
+
+// 窗口底色：页签区浅灰，下面一条 1px 分隔线，其余（各页内容）白色。
+void paint_window(HWND hwnd) {
+  PAINTSTRUCT ps;
+  HDC dc = BeginPaint(hwnd, &ps);
+  RECT cr;
+  GetClientRect(hwnd, &cr);
+  const int line = g->px(kStripLine);
+  RECT top = {0, 0, cr.right, line};
+  FillRect(dc, &top, g->br_header);
+  RECT div = {0, line, cr.right, line + 1};
+  FillRect(dc, &div, g->br_divider);
+  RECT rest = {0, line + 1, cr.right, cr.bottom};
+  FillRect(dc, &rest, g->br_content);
+  EndPaint(hwnd, &ps);
 }
 
 LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1157,16 +1312,35 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       }
       break;
     }
-    case WM_NOTIFY: {
-      const NMHDR* n = (const NMHDR*)lp;
-      if (n->idFrom == IDC_TAB && n->code == TCN_SELCHANGE)
-        show_page(TabCtrl_GetCurSel(g->tab));
+    case WM_ERASEBKGND:
+      return 1;  // 底色在 WM_PAINT 里一次画好（paint_window），不闪
+    case WM_PAINT:
+      paint_window(hwnd);
+      return 0;
+    case WM_DRAWITEM: {
+      const auto* dis = reinterpret_cast<const DRAWITEMSTRUCT*>(lp);
+      if (!dis || dis->CtlType != ODT_BUTTON)
+        break;
+      const int id = static_cast<int>(dis->CtlID);
+      if (id >= IDC_PAGE && id < IDC_PAGE + kPageCount) {
+        draw_page_button(dis, id - IDC_PAGE);
+        return TRUE;
+      }
+      if (id == IDC_MANAGE || id == IDC_OPTIONS_MANAGE) {
+        draw_accent_button(dis);
+        return TRUE;
+      }
       break;
     }
     case WM_COMMAND: {
       if (nova_theme_ui::OnCommand(hwnd, wp, lp))
         return 0;
       const int id = LOWORD(wp);
+      if (id >= IDC_PAGE && id < IDC_PAGE + kPageCount) {
+        if (HIWORD(wp) == BN_CLICKED)
+          select_page(id - IDC_PAGE);
+        return 0;
+      }
       if (id == IDC_AUX) {
         if (HIWORD(wp) != CBN_SELCHANGE)
           break;
@@ -1258,10 +1432,16 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLORBTN: {
-      // 标签放在 Tab 控件上面，用 Tab 页的白底。
+      // 各页的控件都在白色内容区上。分隔线用分隔线颜色涂满；说明文字浅灰，其余深色。
       HDC dc = (HDC)wp;
+      HWND c = (HWND)lp;
+      if (g->dividers.count(c))
+        return (LRESULT)g->br_divider;
       SetBkMode(dc, TRANSPARENT);
-      return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
+      SetBkColor(dc, g->pal.content_bg);
+      SetTextColor(dc, g->muted.count(c) ? g->pal.text_muted
+                                         : g->pal.text_primary);
+      return (LRESULT)g->br_content;
     }
     case WM_CLOSE:
       if (g->builder.running()) {
@@ -1297,18 +1477,23 @@ int ShowNovaSettings() {
   InitCommonControlsEx(&icc);
 
   HINSTANCE inst = GetModuleHandle(NULL);
+  auto window = std::make_unique<Window>();
+  g = window.get();
+  // 配色画刷：窗口类的底色也用它，所以在注册窗口类之前建，退出时注销窗口类以后再删。
+  g->br_header = CreateSolidBrush(g->pal.header_bg);
+  g->br_content = CreateSolidBrush(g->pal.content_bg);
+  g->br_divider = CreateSolidBrush(g->pal.divider);
+
   WNDCLASSEXW wc = {sizeof(wc)};
   wc.lpfnWndProc = proc;
   wc.hInstance = inst;
   wc.hCursor = LoadCursor(NULL, IDC_ARROW);
-  wc.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
+  wc.hbrBackground = g->br_content;
   wc.lpszClassName = kClass;
   wc.hIcon = LoadIcon(inst, MAKEINTRESOURCE(IDI_DEPLOY));
   RegisterClassExW(&wc);
   nova_theme_ui::Register(inst);
 
-  auto window = std::make_unique<Window>();
-  g = window.get();
   {
     HDC sdc = GetDC(NULL);
     g->dpi = GetDeviceCaps(sdc, LOGPIXELSY);
@@ -1323,14 +1508,23 @@ int ShowNovaSettings() {
   lf.lfWeight = FW_BOLD;
   g->bold = CreateFontIndirectW(&lf);
 
-  RECT r = {0, 0, g->px(540), g->px(706)};
-  const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+  // 高度比旧版多 22：页签区和「输入方式」页的两条分隔线。
+  RECT r = {0, 0, g->px(540), g->px(728)};
+  // WS_CLIPCHILDREN：窗口底色在 WM_PAINT 里整块画，不能盖住各页的控件。
+  const DWORD style =
+      WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
   AdjustWindowRectEx(&r, style, FALSE, 0);
   g->hwnd = CreateWindowExW(0, kClass, L"Nova 星语 设置", style, CW_USEDEFAULT,
                             CW_USEDEFAULT, r.right - r.left, r.bottom - r.top,
                             NULL, NULL, inst, NULL);
-  if (!g->hwnd)
+  if (!g->hwnd) {
+    UnregisterClassW(kClass, inst);
+    DeleteObject(g->br_header);
+    DeleteObject(g->br_content);
+    DeleteObject(g->br_divider);
+    g = nullptr;
     return 1;
+  }
   build();
   ShowWindow(g->hwnd, SW_SHOW);
   SetForegroundWindow(g->hwnd);
@@ -1380,6 +1574,10 @@ int ShowNovaSettings() {
     g->worker.join();
   DeleteObject(g->font);
   DeleteObject(g->bold);
+  UnregisterClassW(kClass, inst);
+  DeleteObject(g->br_header);
+  DeleteObject(g->br_content);
+  DeleteObject(g->br_divider);
   g = nullptr;
   return 0;
 }
