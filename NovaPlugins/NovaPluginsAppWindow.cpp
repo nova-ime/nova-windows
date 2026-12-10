@@ -1014,8 +1014,7 @@ void update_details() {
     if (!p->source.empty())
       meta += L"  ·  来源：" + w(p->source);
     if (p->type == "model") {
-      meta += L"\n模型架构：" + w(p->model_arch.empty() ? "gpt2" : p->model_arch) +
-              L"  ·  体积：" + format_size(p->model_size_bytes);
+      meta += L"\n体积：" + format_size(p->model_size_bytes);
       if (!p->model_eval.empty())
         meta += L"  ·  评测：" + w(p->model_eval);
     }
