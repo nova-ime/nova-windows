@@ -265,6 +265,30 @@ inline void set_overview_mode(const std::wstring& mode) {
   set_reg_string(L"NovaOverviewMode", v);
 }
 
+// 整句输入风格（对应 Mac 版 NovaOptions.inputStyle），设给会话属性 nova_lm_input_style，nova_lm 每一键读：
+// edit_as_you_go 一边输一边选（默认，显示过的字不再被后文改掉，只标橙）；pick_at_end 输入完再选（每一键都可以改整句）。
+inline std::wstring input_style() {
+  const std::wstring v = reg_string(L"NovaInputStyle");
+  return v == L"pick_at_end" ? v : L"edit_as_you_go";
+}
+
+inline void set_input_style(const std::wstring& style) {
+  set_reg_string(L"NovaInputStyle",
+                 style == L"pick_at_end" ? style : L"edit_as_you_go");
+}
+
+// 自动改字范围（对应 Mac 版 NovaOptions.autoFixChars）：一边输一边选时，后文还能自动改最近几个字，
+// 设给会话属性 nova_lm_auto_fix。只认 2、3、4、6，默认 2。
+inline DWORD auto_fix_chars() {
+  const DWORD v = reg_dword(L"NovaAutoFixChars", 2);
+  return (v == 2 || v == 3 || v == 4 || v == 6) ? v : 2;
+}
+
+inline void set_auto_fix_chars(DWORD chars) {
+  set_reg_dword(L"NovaAutoFixChars",
+                (chars == 3 || chars == 4 || chars == 6) ? chars : 2);
+}
+
 // 候选里的光标移动：每个动作从几组键里选一组，存在注册表字符串值 NovaKey<动作>，
 // 设给 Rime 的是 kb_<动作>_<预设>（lua/nova_hotkeys.lua），lua 认的预设全都设，选中的为真。
 // 和 Mac 版 NovaOptions.hotkeyActions 对应：Mac 用 Option，Windows 用 Ctrl。

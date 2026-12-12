@@ -45,6 +45,9 @@ enum : int {
   IDC_OPTIONS_MANAGE = 162,
   IDC_INLINE = 170,
   IDC_CAPS_SHIFT = 171,
+  IDC_INPUT_STYLE = 172,  // 172、173：整句输入风格的两个单选，顺序同 kInputStyles
+  IDC_AUTO_FIX = 174,     // 自动改字范围下拉框，选项顺序同 kAutoFixChoices
+  IDC_STYLE_INFO = 176,   // 176、177：整句输入风格的「说明」按钮
   IDC_OPEN_GITHUB = 184,
   IDC_LAYOUT = 2000,  // 2000 起，每个打法一个单选（个数跟着插件变）
 };
@@ -109,6 +112,15 @@ struct Window {
 
   HWND toggles[3] = {};
   HWND inline_candidate = NULL, caps_shift = NULL;
+  HWND input_style[2] = {};
+  HWND auto_fix = NULL, auto_fix_label = NULL, auto_fix_note = NULL;
+  // 整句输入风格的「说明」按钮和展开的两行（├ 优点 …、└ 缺点 …：树线、徽标、文字各一个），由 place_style 摆。
+  HWND style_info[2] = {};
+  HWND style_rows[2][6] = {};
+  bool style_open[2] = {};
+  int style_y = 0;  // 这一栏第一个单选的位置
+  std::set<HWND> badge_good, badge_bad;  // 「优点」绿底、「缺点」橙底白字
+  HBRUSH br_good = NULL, br_bad = NULL;
 
   HWND help = NULL;
   HWND reload = NULL, reload_status = NULL;
@@ -126,6 +138,33 @@ struct Window {
 };
 
 Window* g = nullptr;
+
+// 整句输入风格（nova::input_style），和 Mac 版 NovaOptions.inputStyles 一致。设置里只显示名字，
+// 点「说明 ▸」才展开优点、缺点。
+struct InputStyle {
+  const wchar_t* id;
+  const wchar_t* name;
+  const wchar_t* pros;
+  const wchar_t* cons;
+};
+constexpr InputStyle kInputStyles[] = {
+    {L"edit_as_you_go", L"一边输一边选", L"已经显示的字不会被后文改错",
+     L"后文能纠正的错，要你看橙色自己选"},
+    {L"pick_at_end", L"输入完再选", L"后文能自动纠正前面的错字",
+     L"前面对的字偶尔会被改错，要回头检查"},
+};
+
+// 自动改字范围（nova::auto_fix_chars），和 Mac 版 NovaOptions.autoFixChoices 一致。
+struct AutoFixChoice {
+  DWORD chars;
+  const wchar_t* name;
+};
+constexpr AutoFixChoice kAutoFixChoices[] = {
+    {2, L"最近 2 个字（默认）"},
+    {3, L"最近 3 个字"},
+    {4, L"最近 4 个字"},
+    {6, L"最近 6 个字"},
+};
 
 void notify_server() {
   weasel::Client client;
@@ -197,6 +236,40 @@ HWND mute(HWND c) {
   return c;
 }
 
+// 「选项」页最下面的整句输入风格：每个单选一行（旁边「说明」按钮），展开时下面多两行（├ 优点、└ 缺点），
+// 「一边输一边选」下面是 自动改字范围。展开的两行不放进 pages，跟着切页和展开状态显示。
+void place_style() {
+  if (!g->style_y)
+    return;
+  constexpr int x = 28, wd = 460;  // 同 kX、kW
+  int y = g->style_y;
+  for (size_t i = 0; i < std::size(g->input_style); ++i) {
+    move(g->input_style[i], x, y, 130, 22);
+    move(g->style_info[i], x + 140, y, 64, 22);
+    y += 26;
+    const bool show = g->page == kOptionsPage && g->style_open[i];
+    for (int r = 0; r < 2; ++r) {
+      HWND* row = &g->style_rows[i][r * 3];
+      move(row[0], x + 20, y + 1, 14, 18);
+      move(row[1], x + 38, y + 1, 36, 18);
+      move(row[2], x + 82, y + 1, wd - 82, 18);
+      if (show)
+        y += 22;
+    }
+    for (HWND c : g->style_rows[i])
+      ShowWindow(c, show ? SW_SHOW : SW_HIDE);
+    if (show)
+      y += 4;
+    if (i == 0) {
+      move(g->auto_fix_label, x + 20, y + 4, 96, 20);
+      move(g->auto_fix, x + 120, y, 150, 200);
+      move(g->auto_fix_note, x + 280, y + 4, wd - 280, 20);
+      y += 34;
+    }
+  }
+  InvalidateRect(g->hwnd, NULL, TRUE);
+}
+
 void show_page(int page) {
   g->page = page;
   // 页签是自绘按钮，选中的那个样子不同，切页时全部重画。
@@ -213,6 +286,7 @@ void show_page(int page) {
     for (HWND s : g->stages)
       ShowWindow(s, SW_HIDE);
   }
+  place_style();
 }
 
 void select_page(int page) {
@@ -1014,6 +1088,19 @@ void sync_options() {
                   nova::inline_candidate() == 1 ? BST_CHECKED : BST_UNCHECKED);
   Button_SetCheck(g->caps_shift,
                   nova::caps_shift_to_chinese() ? BST_CHECKED : BST_UNCHECKED);
+  const std::wstring style = nova::input_style();
+  for (size_t i = 0; i < std::size(kInputStyles); ++i)
+    Button_SetCheck(g->input_style[i],
+                    style == kInputStyles[i].id ? BST_CHECKED : BST_UNCHECKED);
+  const DWORD chars = nova::auto_fix_chars();
+  for (size_t i = 0; i < std::size(kAutoFixChoices); ++i)
+    if (kAutoFixChoices[i].chars == chars)
+      ComboBox_SetCurSel(g->auto_fix, (int)i);
+  // 自动改字范围只在「一边输一边选」下有用。
+  const bool on = style == kInputStyles[0].id;
+  EnableWindow(g->auto_fix, on);
+  EnableWindow(g->auto_fix_label, on);
+  EnableWindow(g->auto_fix_note, on);
 }
 
 void build() {
@@ -1112,6 +1199,44 @@ void build() {
   divider(kOptionsPage, x, y, wd);
   y += 12;
   mute(label(kOptionsPage, L"中英切换：单按 Shift。", x, y, wd, 20));
+  y += 30;
+  divider(kOptionsPage, x, y, wd);
+  y += 12;
+  // 整句输入风格：单选只有名字，「说明 ▸」点开才列出优点、缺点；位置由 place_style 摆。
+  label(kOptionsPage, L"整句输入风格", x, y, wd, 20, true);
+  y += 24;
+  g->style_y = y;
+  static_assert(std::size(kInputStyles) == std::size(g->input_style));
+  for (size_t i = 0; i < std::size(kInputStyles); ++i) {
+    g->input_style[i] =
+        add(kOptionsPage, L"BUTTON", kInputStyles[i].name,
+            BS_AUTORADIOBUTTON | WS_TABSTOP | (i == 0 ? WS_GROUP : 0), x, y,
+            130, 22, IDC_INPUT_STYLE + (int)i);
+    g->style_info[i] = add(kOptionsPage, L"BUTTON", L"说明 ▸",
+                           BS_PUSHBUTTON | WS_TABSTOP | WS_GROUP, x + 140, y,
+                           64, 22, IDC_STYLE_INFO + (int)i);
+    const wchar_t* texts[2][3] = {{L"├", L"优点", kInputStyles[i].pros},
+                                  {L"└", L"缺点", kInputStyles[i].cons}};
+    for (int r = 0; r < 2; ++r) {
+      HWND glyph = mute(create(L"STATIC", texts[r][0], SS_LEFT, x, y, 14, 18));
+      HWND badge = create(L"STATIC", texts[r][1], SS_CENTER, x, y, 36, 18, 0, true);
+      HWND text = mute(create(L"STATIC", texts[r][2], SS_LEFT, x, y, wd, 18));
+      (r == 0 ? g->badge_good : g->badge_bad).insert(badge);
+      g->style_rows[i][r * 3] = glyph;
+      g->style_rows[i][r * 3 + 1] = badge;
+      g->style_rows[i][r * 3 + 2] = text;
+    }
+    if (i == 0) {
+      g->auto_fix_label = label(kOptionsPage, L"自动改字范围", x, y, 96, 20);
+      g->auto_fix = add(kOptionsPage, WC_COMBOBOXW, L"",
+                        CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP | WS_GROUP, x, y,
+                        150, 200, IDC_AUTO_FIX);
+      for (const auto& c : kAutoFixChoices)
+        ComboBox_AddString(g->auto_fix, c.name);
+      g->auto_fix_note = mute(label(kOptionsPage, L"更早的字不自动改，模型有不同看法时标橙", x, y, wd, 20));
+    }
+  }
+  place_style();
 
   // 外观：主题选择和编辑器，见 NovaThemeUI.cpp。
   nova_theme_ui::Fonts fonts;
@@ -1341,6 +1466,16 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           select_page(id - IDC_PAGE);
         return 0;
       }
+      if (id == IDC_AUTO_FIX) {
+        if (HIWORD(wp) != CBN_SELCHANGE)
+          break;
+        const int sel = ComboBox_GetCurSel(g->auto_fix);
+        if (sel >= 0 && sel < (int)std::size(kAutoFixChoices)) {
+          nova::set_auto_fix_chars(kAutoFixChoices[sel].chars);
+          notify_server();
+        }
+        return 0;
+      }
       if (id == IDC_AUX) {
         if (HIWORD(wp) != CBN_SELCHANGE)
           break;
@@ -1366,6 +1501,17 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         // 输入法 DLL 每次按 Shift 时读注册表，不用通知服务。
         nova::set_caps_shift_to_chinese(Button_GetCheck((HWND)lp) ==
                                         BST_CHECKED);
+      } else if (id >= IDC_INPUT_STYLE &&
+                 id < IDC_INPUT_STYLE + (int)std::size(kInputStyles)) {
+        nova::set_input_style(kInputStyles[id - IDC_INPUT_STYLE].id);
+        notify_server();
+        sync_options();
+      } else if (id >= IDC_STYLE_INFO &&
+                 id < IDC_STYLE_INFO + (int)std::size(g->style_info)) {
+        const int i = id - IDC_STYLE_INFO;
+        g->style_open[i] = !g->style_open[i];
+        SetWindowTextW(g->style_info[i], g->style_open[i] ? L"收起 ▾" : L"说明 ▸");
+        place_style();
       } else if (id == IDC_MANAGE || id == IDC_OPTIONS_MANAGE) {
         open_plugins_window();
       } else if (id == IDC_PHRASE_HOTKEY) {
@@ -1437,6 +1583,13 @@ LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       HWND c = (HWND)lp;
       if (g->dividers.count(c))
         return (LRESULT)g->br_divider;
+      if (g->badge_good.count(c) || g->badge_bad.count(c)) {
+        const bool good = g->badge_good.count(c) > 0;
+        SetBkMode(dc, OPAQUE);
+        SetBkColor(dc, good ? RGB(0x1A, 0x7F, 0x37) : RGB(0xD9, 0x6C, 0x00));
+        SetTextColor(dc, RGB(0xFF, 0xFF, 0xFF));
+        return (LRESULT)(good ? g->br_good : g->br_bad);
+      }
       SetBkMode(dc, TRANSPARENT);
       SetBkColor(dc, g->pal.content_bg);
       SetTextColor(dc, g->muted.count(c) ? g->pal.text_muted
@@ -1483,6 +1636,8 @@ int ShowNovaSettings() {
   g->br_header = CreateSolidBrush(g->pal.header_bg);
   g->br_content = CreateSolidBrush(g->pal.content_bg);
   g->br_divider = CreateSolidBrush(g->pal.divider);
+  g->br_good = CreateSolidBrush(RGB(0x1A, 0x7F, 0x37));
+  g->br_bad = CreateSolidBrush(RGB(0xD9, 0x6C, 0x00));
 
   WNDCLASSEXW wc = {sizeof(wc)};
   wc.lpfnWndProc = proc;
@@ -1522,6 +1677,8 @@ int ShowNovaSettings() {
     DeleteObject(g->br_header);
     DeleteObject(g->br_content);
     DeleteObject(g->br_divider);
+    DeleteObject(g->br_good);
+    DeleteObject(g->br_bad);
     g = nullptr;
     return 1;
   }
@@ -1578,6 +1735,8 @@ int ShowNovaSettings() {
   DeleteObject(g->br_header);
   DeleteObject(g->br_content);
   DeleteObject(g->br_divider);
+  DeleteObject(g->br_good);
+  DeleteObject(g->br_bad);
   g = nullptr;
   return 0;
 }

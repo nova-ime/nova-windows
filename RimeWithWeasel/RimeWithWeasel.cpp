@@ -877,6 +877,10 @@ void RimeWithWeaselHandler::_ApplyNovaOptions(RimeSessionId session_id) {
                          m_nova_lm_reranker_weight.c_str());
   rime_api->set_property(session_id, "nova_overview_mode",
                          wtou8(nova::overview_mode()).c_str());
+  rime_api->set_property(session_id, "nova_lm_input_style",
+                         wtou8(nova::input_style()).c_str());
+  rime_api->set_property(session_id, "nova_lm_auto_fix",
+                         std::to_string(nova::auto_fix_chars()).c_str());
   rime_api->set_property(session_id, "nova_plugins_gen",
                          std::to_string(nova::plugins_gen()).c_str());
   for (const auto& t : nova::kToggles)

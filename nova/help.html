@@ -28,14 +28,18 @@
 <h2>打字</h2>
 <table>
 <tr><td>整句</td><td>连着打，空格整句上屏。输入框里是首选整句，候选面板里是原始字母。</td></tr>
-<tr><td>没打完的字母</td><td>末尾没打完的音节不参与解码，前面的词不会跟着闪。</td></tr>
+<tr><td>整句输入风格</td><td>设置 → 选项里选。「一边输一边选」（默认）：模型照样看整句，但后面接着打字时只自动改最近几个字（「自动改字范围」，默认 2 个字），更早的字不再变，模型有不同看法时只标橙；「输入完再选」：每按一个键模型都可以改整句。</td></tr>
+<tr><td>没打完的字母</td><td>末尾没打完的音节先不参与整句，前面的词不会跟着闪；打完再一起算。</td></tr>
+<tr><td>双拼简拼</td><td>插件中心装「双拼简拼」：只打声母也出词（<kbd>wm</kbd> 出「我们」），放在备选里，首选不变。装「双拼简拼混输」：声母可以直接混在整句里打（小鹤：<kbd>avwm</kbd> 出「按照我们」，句末 <kbd>tadcl</kbd> 出「他到了」）。装「双拼单键出字」：只打一个字母也出字（<kbd>a</kbd> 出「啊」）。</td></tr>
+<tr><td>模糊音</td><td>插件中心装「普通话常见模糊音」「南方模糊音」或「川渝模糊音」：平翘舌、前后鼻音、n/l 互通，川渝版另有 f/h。全拼和所有双拼都能用。</td></tr>
 <tr><td>中英切换</td><td>单按 <kbd>Shift</kbd>。以大写字母开头直接打英文。</td></tr>
 <tr><td>邮箱、网址</td><td>照常打 abc@qq.com、www.x.cn，整段原样上屏。</td></tr>
 </table>
 
 <h2>改错</h2>
 <table>
-<tr><td>橙色、紫色的词</td><td>紫色是 Nova 替你改过的词，橙色多是打错了键。备选在下面，按数字改；<kbd>;</kbd> 等于 1。</td></tr>
+<tr><td>橙色、紫色的词</td><td>紫色是 Nova 结合上下文改过的词；橙色是没把握的词，多是打错了键，或在「一边输一边选」下模型对已显示的字有了不同看法。备选在下面，按数字改；<kbd>;</kbd> 等于 1。</td></tr>
+<tr><td>最后一个词的备选</td><td>插件中心装「最后一个词常显备选」后，正在打的最后一个词下面一直列出同音词，按数字键直接换，不用先按 <kbd>Tab</kbd>。</td></tr>
 <tr><td>移到某个词</td><td><kbd>←</kbd>/<kbd>→</kbd> 逐个字母，<kbd>Ctrl</kbd>+<kbd>←</kbd>/<kbd>→</kbd> 按音节跳，<kbd>Tab</kbd> 往后跳一个词，<kbd>Shift</kbd>+<kbd>Tab</kbd> 往前。焦点词是黄底。这些键可以在设置 → 选项里换。</td></tr>
 <tr><td>换焦点词</td><td><kbd>↓</kbd>/<kbd>↑</kbd> 换成下一个、上一个备选；<kbd>-</kbd>/<kbd>=</kbd> 或滚轮翻页。</td></tr>
 <tr><td>切分错了</td><td>焦点词上按 <kbd>[</kbd> 让出最后一个字给右边，按 <kbd>]</kbd> 把右边第一个字并进来（可以在设置 → 选项里换成 <kbd>,</kbd> <kbd>.</kbd>）。</td></tr>
@@ -52,7 +56,7 @@
 <table>
 <tr><td>筛同音字</td><td>音节后面打两个大写字母（形码），在同音字里筛出想要的字；也可以先按 ` 再打两个小写字母。</td></tr>
 <tr><td>全拼也能用</td><td>全拼打完整个音节再接辅助码：<kbd>niRE</kbd>、<kbd>ni`re</kbd> 都是「你」。双拼也一样。</td></tr>
-<tr><td>换辅助码</td><td>默认自然码形码，在设置的「输入方式」页换。虎码、五笔、汉心等先在「插件」页打开，也可以导入别的。</td></tr>
+<tr><td>换辅助码</td><td>默认自然码形码，在设置的「输入方式」页换。虎码、五笔、汉心等可在插件中心一键安装启用。</td></tr>
 </table>
 
 <h2>插件与词库</h2>
@@ -65,7 +69,7 @@
 <h2>颜色</h2>
 <table>
 <tr><td><span class="swatch" style="background:#2f6fde"></span>蓝</td><td>有把握</td></tr>
-<tr><td><span class="swatch" style="background:#d26624"></span>橙</td><td>没把握，多在打错键时出现</td></tr>
+<tr><td><span class="swatch" style="background:#d26624"></span>橙</td><td>没把握：多是打错了键，或模型对已显示的字有不同看法</td></tr>
 <tr><td><span class="swatch" style="background:#7b48d8"></span>紫</td><td>Nova 结合上下文改过的词，值得看一眼</td></tr>
 <tr><td><span class="swatch" style="background:#1f9d6b"></span>绿</td><td>你选过的词，还能再改</td></tr>
 <tr><td><span class="swatch" style="background:#f5c518"></span>黄底</td><td>当前焦点</td></tr>
