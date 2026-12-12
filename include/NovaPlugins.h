@@ -676,8 +676,10 @@ using Files =
 using Syllables = std::map<std::string, std::string>;
 
 inline const std::vector<std::string>& required_keys() {
-  static const std::vector<std::string> v = {
-      "id", "type", "name", "version", "author", "license", "files"};
+  // check_schema_sync.py --self-test edits this line as text: one line.
+  // clang-format off
+  static const std::vector<std::string> v = {"id", "type", "name", "version", "author", "license", "files"};
+  // clang-format on
   return v;
 }
 
