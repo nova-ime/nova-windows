@@ -49,13 +49,15 @@ enum WEASEL_IPC_COMMAND {
 namespace weasel {
 // Same numbering as NovaUIActionKind (nova-ui), plus paging.
 enum NovaActionKind {
-  NOVA_ACT_SELECT = 0,  // select candidate `value` on the current page (0-based)
-  NOVA_ACT_PIN = 1,     // pin alternative `value` (1-based, same as digit key)
-  NOVA_ACT_FOCUS = 2,   // unused on the wire (client maps it to CURSOR)
+  NOVA_ACT_SELECT =
+      0,               // select candidate `value` on the current page (0-based)
+  NOVA_ACT_PIN = 1,    // pin alternative `value` (1-based, same as digit key)
+  NOVA_ACT_FOCUS = 2,  // unused on the wire (client maps it to CURSOR)
   NOVA_ACT_CURSOR = 3,  // move raw-letter cursor before letter `value`
   NOVA_ACT_PAGE = 4,    // value 1 = page up, 0 = page down
-  NOVA_ACT_LETTER = 5,  // quanpin: move pinyin cursor before pinyin letter `value`
-  NOVA_ACT_IDLE = 6,    // hook idle timer fired (`nova_idle_ms`)
+  NOVA_ACT_LETTER =
+      5,  // quanpin: move pinyin cursor before pinyin letter `value`
+  NOVA_ACT_IDLE = 6,       // hook idle timer fired (`nova_idle_ms`)
   NOVA_ACT_ADD_PHRASE = 7  // launch WeaselDeployer /addphrase for top candidate
 };
 
@@ -171,7 +173,8 @@ class Client {
   void FocusOut();
   // 托盤菜單
   void TrayCommand(UINT menuId);
-  // 配置是否由 NovaServer 跨进程渲染候选窗，以及回传提交/同步通知的客户端隐藏窗口。
+  // 配置是否由 NovaServer
+  // 跨进程渲染候选窗，以及回传提交/同步通知的客户端隐藏窗口。
   void SetOutOfProcessUI(bool oop, HWND notifyHwnd);
   // 读取server返回的数据
   bool GetResponseData(ResponseHandler handler);

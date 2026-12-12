@@ -8,7 +8,8 @@ BOOL WINAPI DllMain(HINSTANCE hInstance, DWORD dwReason, LPVOID pvReserved) {
     case DLL_PROCESS_ATTACH:
       g_hInst = hInstance;
       // 严禁在进程内 TSF DLL 中调用 SetUnhandledExceptionFilter：
-      // WeaselTSF.dll 会被加载进所有宿主应用与游戏进程，覆盖全局异常过滤器既会破坏
+      // WeaselTSF.dll
+      // 会被加载进所有宿主应用与游戏进程，覆盖全局异常过滤器既会破坏
       // 浏览器/编辑器的 Crashpad，也容易触发反作弊软件告警。
       if (!InitializeCriticalSectionAndSpinCount(&g_cs, 0))
         return FALSE;

@@ -171,13 +171,13 @@ bool NovaRenderer::Build(IDWriteFactory* dwrite,
     return false;
   Impl& d = *impl_;
 
-  // --- assemble content from the context (strings stay alive in this scope) ---
+  // --- assemble content from the context (strings stay alive in this scope)
+  // ---
   const NovaData& nv = ctx.nova;
   std::string input = ToUtf8(nv.input), tree = ToUtf8(nv.tree),
               list = ToUtf8(nv.list), cursor = ToUtf8(nv.cursor),
               raw = ToUtf8(nv.qp_raw), map = ToUtf8(nv.qp_map),
-              caret = ToUtf8(nv.qp_caret),
-              preedit = ToUtf8(ctx.preedit.str);
+              caret = ToUtf8(nv.qp_caret), preedit = ToUtf8(ctx.preedit.str);
   const auto& ci = ctx.cinfo;
   size_t count = ci.candies.size();
   std::vector<std::string> texts(count), comments(count), labels(count);
@@ -185,8 +185,8 @@ bool NovaRenderer::Build(IDWriteFactory* dwrite,
   for (size_t i = 0; i < count; i++) {
     texts[i] = ToUtf8(ci.candies[i].str);
     comments[i] = i < ci.comments.size() ? ToUtf8(ci.comments[i].str) : "";
-    labels[i] = i < ci.labels.size() ? ToUtf8(ci.labels[i].str)
-                                     : std::to_string(i + 1);
+    labels[i] =
+        i < ci.labels.size() ? ToUtf8(ci.labels[i].str) : std::to_string(i + 1);
     ptexts[i] = texts[i].c_str();
     pcomments[i] = comments[i].c_str();
     plabels[i] = labels[i].c_str();
@@ -226,8 +226,8 @@ bool NovaRenderer::Build(IDWriteFactory* dwrite,
   d.content = nova_ui_assemble(&in);
   if (!d.content)
     return false;
-  return BuildContent(dwrite, nova_ui_content_view(d.content), style,
-                      max_width, upward);
+  return BuildContent(dwrite, nova_ui_content_view(d.content), style, max_width,
+                      upward);
 }
 
 bool NovaRenderer::BuildContent(IDWriteFactory* dwrite,
@@ -303,9 +303,8 @@ void NovaRenderer::Paint(ID2D1RenderTarget* rt, float scale, int hover) const {
                                 (float)(b.rect.x + b.rect.width),
                                 (float)(b.rect.y + b.rect.height));
     if (b.radius > 0)
-      rt->FillRoundedRectangle(D2D1::RoundedRect(r, (float)b.radius,
-                                                 (float)b.radius),
-                               brush.Get());
+      rt->FillRoundedRectangle(
+          D2D1::RoundedRect(r, (float)b.radius, (float)b.radius), brush.Get());
     else
       rt->FillRectangle(r, brush.Get());
   };
@@ -391,8 +390,9 @@ void NovaRenderer::Paint(ID2D1RenderTarget* rt, float scale, int hover) const {
     DWRITE_LINE_METRICS lm{};
     UINT32 n = 0;
     tl->GetLineMetrics(&lm, 1, &n);
-    rt->DrawTextLayout(D2D1::Point2F((float)r.x, (float)(r.baseline - lm.baseline)),
-                       tl.Get(), brush.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
+    rt->DrawTextLayout(
+        D2D1::Point2F((float)r.x, (float)(r.baseline - lm.baseline)), tl.Get(),
+        brush.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
   }
   rt->SetTransform(base);
   rt->SetDpi(old_dx, old_dy);

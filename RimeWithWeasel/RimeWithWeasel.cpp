@@ -42,15 +42,19 @@ static bool FillNovaData(RimeSessionId session_id, NovaData& nova) {
   nova.clear();
   nova.has_tree = NovaProperty(session_id, "nova_tree", 8192, nova.tree);
   nova.has_list = NovaProperty(session_id, "nova_list", 1024, nova.list);
-  // 标点暂存：只有暂存前文、还没开始打下一句时（没有树也没有列表），仍按 Nova 面板显示前文。
+  // 标点暂存：只有暂存前文、还没开始打下一句时（没有树也没有列表），仍按 Nova
+  // 面板显示前文。
   NovaProperty(session_id, "nova_pending_prefix", 4096, nova.pending_prefix);
   if (!nova.has_tree && !nova.has_list && nova.pending_prefix.empty()) {
-    // 方案本身仍是 nova（例如五笔单字重码、标点符号表、自定义短语等普通列表场景）时，
-    // 仍由 NovaRenderer 用同一套主题绘制，避免在普通白底小狼毫面板与深色 Nova 面板之间反复闪烁（nova-windows#23）。
+    // 方案本身仍是
+    // nova（例如五笔单字重码、标点符号表、自定义短语等普通列表场景）时， 仍由
+    // NovaRenderer 用同一套主题绘制，避免在普通白底小狼毫面板与深色 Nova
+    // 面板之间反复闪烁（nova-windows#23）。
     bool is_nova_schema = false;
     RIME_STRUCT(RimeStatus, status);
     if (rime_api->get_status(session_id, &status)) {
-      is_nova_schema = status.schema_id && strcmp(status.schema_id, "nova") == 0;
+      is_nova_schema =
+          status.schema_id && strcmp(status.schema_id, "nova") == 0;
       rime_api->free_status(&status);
     }
     if (!is_nova_schema) {
@@ -63,7 +67,8 @@ static bool FillNovaData(RimeSessionId session_id, NovaData& nova) {
   nova.has_map = NovaProperty(session_id, "nova_qp_map", 16384, nova.qp_map);
   nova.has_caret = NovaProperty(session_id, "nova_qp_caret", 64, nova.qp_caret);
   std::wstring idle_str;
-  if (NovaProperty(session_id, "nova_idle_ms", 32, idle_str) && !idle_str.empty())
+  if (NovaProperty(session_id, "nova_idle_ms", 32, idle_str) &&
+      !idle_str.empty())
     nova.idle_ms = _wtoi(idle_str.c_str());
   const char* input = rime_api->get_input(session_id);
   nova.input = input ? string_to_wstring(input, CP_UTF8) : std::wstring();
@@ -123,8 +128,9 @@ void _LoadAppOptions(RimeConfig* config, AppOptionsByAppName& app_options);
 
 void _RefreshTrayIcon(const RimeSessionId session_id,
                       const std::function<void()> _UpdateUICallback) {
-  // RequestRefresh() is already non-blocking (PostMessage to server main thread);
-  // never spawn detached boost::thread per keystroke in explorer.exe (#1822).
+  // RequestRefresh() is already non-blocking (PostMessage to server main
+  // thread); never spawn detached boost::thread per keystroke in explorer.exe
+  // (#1822).
   if (_UpdateUICallback)
     _UpdateUICallback();
 }
@@ -136,7 +142,8 @@ void RimeWithWeaselHandler::_Setup() {
   weasel_traits.shared_data_dir = shared_dir.c_str();
   weasel_traits.user_data_dir = user_dir.c_str();
   // prebuilt_data_dir 不设，用 librime 的默认值 shared_data_dir/build：
-  // Nova 的预编译词库装在 data\build\。设成 data\ 时全新安装找不到词库，没有候选。
+  // Nova 的预编译词库装在 data\build\。设成
+  // data\ 时全新安装找不到词库，没有候选。
   std::string distribution_name = wtou8(get_weasel_ime_name());
   weasel_traits.distribution_name = distribution_name.c_str();
   weasel_traits.distribution_code_name = WEASEL_CODE_NAME;
@@ -371,8 +378,9 @@ BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
   return (BOOL)handled;
 }
 
-// 全拼或别家双拼正在输入（有编码、不是英文模式）。这几种输入在 rime 里都换成了自然码，
-// 上屏要用 nova_qp_raw（小鹤 will 在引擎里是 widl，nova-macos#9）。
+// 全拼或别家双拼正在输入（有编码、不是英文模式）。这几种输入在 rime
+// 里都换成了自然码， 上屏要用 nova_qp_raw（小鹤 will 在引擎里是
+// widl，nova-macos#9）。
 bool RimeWithWeaselHandler::_NovaQuanpinComposing(RimeSessionId session_id) {
   const char* input = rime_api->get_input(session_id);
   return input && *input && !rime_api->get_option(session_id, "zrm") &&
@@ -381,13 +389,14 @@ bool RimeWithWeaselHandler::_NovaQuanpinComposing(RimeSessionId session_id) {
 
 // 返回 true 表示这个键由 Nova 处理完了，不再交给 rime。
 // 只接管左 Shift；右 Shift 仍走 ascii_composer 的 commit_text。
-// 按住超过 500ms，或按住期间按了别的键，松开时不切英文（和 ascii_composer 一样）。
-// 连击输入开着时 Shift 参与组合键，不接管。双拼不接管。
+// 按住超过 500ms，或按住期间按了别的键，松开时不切英文（和 ascii_composer
+// 一样）。 连击输入开着时 Shift 参与组合键，不接管。双拼不接管。
 bool RimeWithWeaselHandler::_NovaLeftShift(const KeyEvent& keyEvent,
                                            RimeSessionId session_id) {
   const bool release = (keyEvent.mask & ibus::Modifier::RELEASE_MASK) != 0;
   if (keyEvent.keycode != ibus::Keycode::Shift_L) {
-    // Ignore key-up of a previously pressed letter rolling over onto Shift (#1628).
+    // Ignore key-up of a previously pressed letter rolling over onto Shift
+    // (#1628).
     if (!release && m_nova_lshift_time)
       m_nova_lshift_used = true;
     return false;
@@ -398,13 +407,15 @@ bool RimeWithWeaselHandler::_NovaLeftShift(const KeyEvent& keyEvent,
     if (!_NovaQuanpinComposing(session_id) ||
         rime_api->get_option(session_id, "_chord_typing"))
       return false;
-    // 与 macOS 对齐：尊重当前方案的 ascii_composer/switch_key/Shift_L 配置（按 schema 缓存，不每次按键重开配置）。
+    // 与 macOS 对齐：尊重当前方案的 ascii_composer/switch_key/Shift_L 配置（按
+    // schema 缓存，不每次按键重开配置）。
     {
       char cur_schema[128] = {0};
-      std::string schema_id =
-          rime_api->get_current_schema(session_id, cur_schema, sizeof(cur_schema)) && cur_schema[0]
-              ? std::string(cur_schema)
-              : std::string("nova");
+      std::string schema_id = rime_api->get_current_schema(
+                                  session_id, cur_schema, sizeof(cur_schema)) &&
+                                      cur_schema[0]
+                                  ? std::string(cur_schema)
+                                  : std::string("nova");
       if (schema_id != m_nova_lshift_schema) {
         bool has_shift_action = false;
         std::string shift_action;
@@ -432,8 +443,9 @@ bool RimeWithWeaselHandler::_NovaLeftShift(const KeyEvent& keyEvent,
           rime_api->config_close(&cfg);
         }
         m_nova_lshift_schema = schema_id;
-        m_nova_lshift_allowed =
-            !has_shift_action || shift_action == "commit_code" || shift_action == "inline_ascii";
+        m_nova_lshift_allowed = !has_shift_action ||
+                                shift_action == "commit_code" ||
+                                shift_action == "inline_ascii";
       }
       if (!m_nova_lshift_allowed)
         return false;
@@ -529,8 +541,9 @@ bool RimeWithWeaselHandler::ChangePage(bool backward,
   return res;
 }
 
-// Nova panel actions. Same behaviour as nova_ui_rime_* in nova-ui/src/rime_glue.cc
-// (kept inline so RimeWithWeasel does not depend on the nova-ui layout code).
+// Nova panel actions. Same behaviour as nova_ui_rime_* in
+// nova-ui/src/rime_glue.cc (kept inline so RimeWithWeasel does not depend on
+// the nova-ui layout code).
 bool RimeWithWeaselHandler::NovaAction(int kind,
                                        int value,
                                        WeaselSessionId ipc_id,
@@ -555,7 +568,8 @@ bool RimeWithWeaselHandler::NovaAction(int kind,
       res = rime_api->process_key(session, kKeyF20, 0);
       break;
     case NOVA_ACT_PAGE:
-      res = rime_api->process_key(session, value ? kKeyPageUp : kKeyPageDown, 0);
+      res =
+          rime_api->process_key(session, value ? kKeyPageUp : kKeyPageDown, 0);
       break;
     case NOVA_ACT_LETTER:
       // 全拼：拼音光标，lua/nova_quanpin.lua 收到 F20 时按 nova_qp_click 移。
@@ -579,12 +593,14 @@ bool RimeWithWeaselHandler::NovaAction(int kind,
         rime_api->free_context(&ctx);
       }
       if (!top_text.empty()) {
-        wchar_t tmp_dir[MAX_PATH] = {}, tmp_file[MAX_PATH] = {}, mod_path[MAX_PATH] = {};
+        wchar_t tmp_dir[MAX_PATH] = {}, tmp_file[MAX_PATH] = {},
+                mod_path[MAX_PATH] = {};
         if (GetTempPathW(MAX_PATH, tmp_dir) > 0 &&
             GetTempFileNameW(tmp_dir, L"nvp", 0, tmp_file) > 0 &&
             GetModuleFileNameW(NULL, mod_path, MAX_PATH) > 0) {
-          HANDLE hf = CreateFileW(tmp_file, GENERIC_WRITE, 0, nullptr,
-                                  CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+          HANDLE hf =
+              CreateFileW(tmp_file, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                          FILE_ATTRIBUTE_NORMAL, nullptr);
           if (hf != INVALID_HANDLE_VALUE) {
             DWORD written = 0;
             WriteFile(hf, top_text.data(), static_cast<DWORD>(top_text.size()),
@@ -596,8 +612,8 @@ bool RimeWithWeaselHandler::NovaAction(int kind,
           if (slash != std::wstring::npos)
             dir.resize(slash + 1);
           std::wstring exe = dir + L"WeaselDeployer.exe";
-          std::wstring cmdline =
-              L"\"" + exe + L"\" /addphrase \"" + std::wstring(tmp_file) + L"\"";
+          std::wstring cmdline = L"\"" + exe + L"\" /addphrase \"" +
+                                 std::wstring(tmp_file) + L"\"";
           STARTUPINFOW si = {sizeof(si)};
           PROCESS_INFORMATION pi = {};
           if (CreateProcessW(exe.c_str(), cmdline.data(), nullptr, nullptr,
@@ -607,8 +623,9 @@ bool RimeWithWeaselHandler::NovaAction(int kind,
             res = true;
           } else {
             DeleteFileW(tmp_file);
-            LOG(ERROR) << "Nova: failed to launch WeaselDeployer /addphrase, err="
-                       << GetLastError();
+            LOG(ERROR)
+                << "Nova: failed to launch WeaselDeployer /addphrase, err="
+                << GetLastError();
           }
         }
       }
@@ -838,8 +855,9 @@ void RimeWithWeaselHandler::EndMaintenance() {
 }
 
 // 单选组每一项都设，选中的为真；和 Mac 版 NovaOptions.all 一样。
-// 打法：开关 zrm、quanpin 和会话属性 nova_layout（插件 id）、nova_layout_dir、nova_plugins_gen，
-// 旧的单选开关 flypy mspy sogou 一律关（lua 还认它们，免得和 nova_layout 打架）。和 Mac 版 NovaOptions.all、
+// 打法：开关 zrm、quanpin 和会话属性 nova_layout（插件
+// id）、nova_layout_dir、nova_plugins_gen， 旧的单选开关 flypy mspy sogou
+// 一律关（lua 还认它们，免得和 nova_layout 打架）。和 Mac 版 NovaOptions.all、
 // NovaOptions.properties 一样。
 void RimeWithWeaselHandler::_ApplyNovaOptions(RimeSessionId session_id) {
   if (!session_id)
@@ -896,7 +914,8 @@ void RimeWithWeaselHandler::_ApplyNovaOptions(RimeSessionId session_id) {
   }
 }
 
-// lua 用 io.open 读插件，Windows 上它按系统代码页解释路径：路径里有中文（用户名）时换成 8.3 短路径。
+// lua 用 io.open 读插件，Windows
+// 上它按系统代码页解释路径：路径里有中文（用户名）时换成 8.3 短路径。
 static std::string NovaLuaPath(const std::filesystem::path& dir) {
   std::wstring w = dir.wstring();
   bool ascii = true;
@@ -943,7 +962,8 @@ void RimeWithWeaselHandler::_NovaResolveLayout() {
     std::filesystem::create_directories(user_root / L"plugin_settings", dir_ec);
   }
   m_nova_user_lua_dir = NovaLuaPath(user_root);
-  // 词库插件（type: dict）和脚本钩子插件（type: hook）等：收集启用的目录传给 lua；语言模型取首个启用的模型。
+  // 词库插件（type: dict）和脚本钩子插件（type: hook）等：收集启用的目录传给
+  // lua；语言模型取首个启用的模型。
   std::map<std::string, bool> enabled_map;
   for (const auto& kv : nova::plugin_choices())
     enabled_map[wtou8(kv.first)] = kv.second;
@@ -1001,7 +1021,8 @@ void RimeWithWeaselHandler::_NovaResolveLayout() {
   if (stored == L"zrm" || stored == L"quanpin")
     return;
   // 选着的插件没了、文件坏了：用自然码（和 Mac 版 NovaOptions.layout 一样）。
-  auto plugin = nova_plugins::find_usable(builtin, user, m_nova_layout, "shuangpin");
+  auto plugin =
+      nova_plugins::find_usable(builtin, user, m_nova_layout, "shuangpin");
   if (!plugin) {
     plugin = nova_plugins::find_usable(builtin, user, m_nova_layout, "table");
     if (plugin)

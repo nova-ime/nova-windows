@@ -36,7 +36,8 @@ BOOL RegisterProfiles() {
 
   const auto text_service_desc = get_weasel_ime_name();
   const WCHAR* text_service_desc_str = text_service_desc.c_str();
-  // RegisterProfile takes cchDesc (character count), not byte length (#1820, #1708).
+  // RegisterProfile takes cchDesc (character count), not byte length (#1820,
+  // #1708).
   ULONG text_service_desc_len = static_cast<ULONG>(text_service_desc.size());
 
   WCHAR achIconFile[MAX_PATH];

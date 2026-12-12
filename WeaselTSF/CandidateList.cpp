@@ -237,10 +237,12 @@ void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
     _UpdateUIElement();
 
   // 自动探测「假 UI-less」宿主（rime/weasel#1964、#1876，nova-windows#13）：
-  // 英雄联盟、暗黑2重制版等客户端在 BeginUIElement 返回 _pbShow = FALSE 声称自绘候选，
-  // 却在 UpdateUIElement 后从不调用 GetCount / GetString 拉取任何候选，导致玩家盲打。
-  // 一旦发现宿主未查询候选列表，立即回退创建置顶不抢焦点的 WeaselPanel（支持无边框窗口化与
-  // Win10/11 全屏优化 FSO 合成叠加，且零 D3D Hook 注入，不触碰反作弊红线）。
+  // 英雄联盟、暗黑2重制版等客户端在 BeginUIElement 返回 _pbShow = FALSE
+  // 声称自绘候选， 却在 UpdateUIElement 后从不调用 GetCount / GetString
+  // 拉取任何候选，导致玩家盲打。
+  // 一旦发现宿主未查询候选列表，立即回退创建置顶不抢焦点的
+  // WeaselPanel（支持无边框窗口化与 Win10/11 全屏优化 FSO 合成叠加，且零 D3D
+  // Hook 注入，不触碰反作弊红线）。
   if (_uiStarted && !_pbShow && !_fakeUILess && status.composing &&
       !ctx.cinfo.candies.empty() && !_uiElementQueried) {
     _fakeUILess = true;
@@ -372,10 +374,9 @@ void CCandidateList::StartUI() {
       MONITORINFO mi = {sizeof(mi)};
       HMONITOR mon = MonitorFromWindow(active, MONITOR_DEFAULTTONEAREST);
       if (GetWindowRect(active, &wr) && GetMonitorInfo(mon, &mi))
-        fullscreen = wr.left <= mi.rcMonitor.left &&
-                     wr.top <= mi.rcMonitor.top &&
-                     wr.right >= mi.rcMonitor.right &&
-                     wr.bottom >= mi.rcMonitor.bottom;
+        fullscreen =
+            wr.left <= mi.rcMonitor.left && wr.top <= mi.rcMonitor.top &&
+            wr.right >= mi.rcMonitor.right && wr.bottom >= mi.rcMonitor.bottom;
     }
     nova_diag::LogIfChanged(
         "tsf.StartUI",
@@ -415,7 +416,8 @@ void CCandidateList::EndUI() {
   _fakeUILess = false;
   // Hide and reuse the HWND/SwapChain across compositions instead of tearing
   // down and recreating DComp/DXGI on every single word commit (#1929, #1652).
-  // Reset input position so the next composition never flashes at a stale caret (#2001).
+  // Reset input position so the next composition never flashes at a stale caret
+  // (#2001).
   if (_ui) {
     _ui->Hide();
     _ui->ResetInputPosition();

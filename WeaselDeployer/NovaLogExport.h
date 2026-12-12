@@ -1,6 +1,7 @@
 #pragma once
-// 设置 → 高级 /托盘菜单「导出日志」：把最近 7 天的日志和一份 info.txt 打成一个 zip 放在桌面。
-// 对应 Mac 版 sources/NovaLogExport.swift，删去用户的字的规则两边一致。
+// 设置 → 高级 /托盘菜单「导出日志」：把最近 7 天的日志和一份 info.txt 打成一个
+// zip 放在桌面。 对应 Mac 版
+// sources/NovaLogExport.swift，删去用户的字的规则两边一致。
 #include <filesystem>
 #include <string>
 

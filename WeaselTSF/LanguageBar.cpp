@@ -162,10 +162,11 @@ STDMETHODIMP CLangBarItemButton::OnClick(TfLBIClick click,
     }
   } else if (click == TF_LBI_CLK_RIGHT) {
     /* Open menu via a dedicated temporary popup host HWND rather than the
-     * focused/InputHost window to prevent Explorer 0xc0000409 crashes (#1760). */
-    HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"NovaMenuHost",
-                                WS_POPUP, 0, 0, 0, 0, HWND_DESKTOP, NULL,
-                                g_hInst, NULL);
+     * focused/InputHost window to prevent Explorer 0xc0000409 crashes (#1760).
+     */
+    HWND hwnd =
+        CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"NovaMenuHost", WS_POPUP,
+                        0, 0, 0, 0, HWND_DESKTOP, NULL, g_hInst, NULL);
     if (hwnd != NULL) {
       LANGID langid = get_language_id();
       HMENU menu;
@@ -428,8 +429,8 @@ void WeaselTSF::_UpdateLanguageBar(weasel::Status stat) {
     return;
   DWORD flags = 0;
   const bool got =
-      _GetCompartmentDWORD(flags, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION) ==
-      S_OK;
+      _GetCompartmentDWORD(
+          flags, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION) == S_OK;
   DWORD newFlags = flags;
   if (stat.ascii_mode)
     newFlags &= (~TF_CONVERSIONMODE_NATIVE);

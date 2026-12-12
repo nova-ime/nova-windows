@@ -15,8 +15,9 @@ STDMETHODIMP WeaselTSF::OnSetFocus(ITfDocumentMgr* pDocMgrFocus,
     _needSurroundingSync = true;
     _hadExternalEdit = false;
     _focusResetPending = true;
-    // 仅在真正离开所有编辑文档（失焦到非编辑区）时发 FocusOut 立即重置 LM 上文；
-    // 同应用内切框由 _focusResetPending 下次同步 "-" 重置，避免误杀会话与面板。
+    // 仅在真正离开所有编辑文档（失焦到非编辑区）时发 FocusOut 立即重置 LM
+    // 上文； 同应用内切框由 _focusResetPending 下次同步 "-"
+    // 重置，避免误杀会话与面板。
     if (pDocMgrFocus == nullptr) {
       m_client.FocusOut();
     }
@@ -31,8 +32,10 @@ STDMETHODIMP WeaselTSF::OnSetFocus(ITfDocumentMgr* pDocMgrFocus,
   }
 
   // 同线程内切换输入框 / 标签页 / 失焦到非编辑控件（rime/weasel#1473、#1635）：
-  // 旧逻辑只做 _HideUI()，把未上屏编码留在服务端成为「孤儿编码」，切到新框打字会拼接旧串，
-  // 切回原文档还会把空面板无条件 _ShowUI() 出来。此处在离开原编辑文档时彻底清理编码。
+  // 旧逻辑只做
+  // _HideUI()，把未上屏编码留在服务端成为「孤儿编码」，切到新框打字会拼接旧串，
+  // 切回原文档还会把空面板无条件 _ShowUI()
+  // 出来。此处在离开原编辑文档时彻底清理编码。
   if (_status.composing || _IsComposing()) {
     if (pDocMgrFocus == nullptr ||
         (pCompDocMgr != nullptr && pCompDocMgr != pDocMgrFocus) ||

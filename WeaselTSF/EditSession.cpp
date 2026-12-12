@@ -33,13 +33,15 @@ STDMETHODIMP WeaselTSF::DoEditSession(TfEditCookie ec) {
       bool compositionEnded = false;
       if (!commit.empty()) {
         // Execute Start -> InsertText -> EndComposition synchronously using the
-        // already-granted edit cookie `ec`, eliminating nested async edit-session
-        // races that dropped commits in Word/Office (#1573, #1508, #1861, #1802).
+        // already-granted edit cookie `ec`, eliminating nested async
+        // edit-session races that dropped commits in Word/Office (#1573, #1508,
+        // #1861, #1802).
         if (!_IsComposing()) {
           _StartCompositionSync(ec, _pEditSessionContext);
         }
         _InsertTextSync(ec, _pEditSessionContext, commit);
-        _EndCompositionSync(ec, _pEditSessionContext, FALSE, !_status.composing);
+        _EndCompositionSync(ec, _pEditSessionContext, FALSE,
+                            !_status.composing);
         compositionEnded = true;
         _committed = TRUE;
       } else {
@@ -57,7 +59,8 @@ STDMETHODIMP WeaselTSF::DoEditSession(TfEditCookie ec) {
       }
 
       // UI-less 宿主（全屏游戏注册了 ITfUIElementSink 返回 _pbShow = FALSE）：
-      // 把预编辑同步进 TSF composition，保证无论真 UI-less 还是关闭了 FSO 的传统独占全屏，
+      // 把预编辑同步进 TSF composition，保证无论真 UI-less 还是关闭了 FSO
+      // 的传统独占全屏，
       // 游戏聊天框内都能直接看到正在输入的拼音字母（nova-windows#13）。
       if (_IsComposing() && (config.inline_preedit || _cand->HasUILessSink())) {
         _ShowInlinePreeditSync(ec, _pEditSessionContext, context);
@@ -65,20 +68,23 @@ STDMETHODIMP WeaselTSF::DoEditSession(TfEditCookie ec) {
     }
 
     if (_oopUI) {
-      // Out-of-process rendering (NovaServer.exe owns the single D2D/DComp panel):
-      // UpdateUI first updates ITfCandidateListUIElement with zero local GPU/HWND
-      // allocation so we know immediately whether a game claimed true UI-less.
+      // Out-of-process rendering (NovaServer.exe owns the single D2D/DComp
+      // panel): UpdateUI first updates ITfCandidateListUIElement with zero
+      // local GPU/HWND allocation so we know immediately whether a game claimed
+      // true UI-less.
       _hasPendingUI = false;
       _pendingUIContext.reset();
       _UpdateUI(*context, _status);
-      if (ok && _status.composing && _pEditSessionContext && !_cand->IsUILess()) {
+      if (ok && _status.composing && _pEditSessionContext &&
+          !_cand->IsUILess()) {
         _UpdateCompositionWindowSync(ec, _pEditSessionContext);
       }
       return S_OK;
     }
 
     if (_cand->IsConfirmedTrueUILess()) {
-      // 已确认宿主实际拉取并自绘候选（真 UI-less），无需等待窗口定位，直接推送给 ITfUIElementSink。
+      // 已确认宿主实际拉取并自绘候选（真
+      // UI-less），无需等待窗口定位，直接推送给 ITfUIElementSink。
       _hasPendingUI = false;
       _pendingUIContext.reset();
       _UpdateUI(*context, _status);
@@ -86,7 +92,8 @@ STDMETHODIMP WeaselTSF::DoEditSession(TfEditCookie ec) {
     }
 
     // Position the panel synchronously on `ec` before flushing pending UI so
-    // frame 1 never flashes at the previous caret or previous monitor (#2001, #1651).
+    // frame 1 never flashes at the previous caret or previous monitor (#2001,
+    // #1651).
     if (ok && _status.composing && _pEditSessionContext) {
       if (!_UpdateCompositionWindowSync(ec, _pEditSessionContext))
         _FlushPendingUI();

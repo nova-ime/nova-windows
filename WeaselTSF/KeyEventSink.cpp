@@ -170,7 +170,8 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
 
   if (_NovaCapsShift(wParam, lParam, pfEaten))
     return;
-  // 即时造短语快捷键：仅在预编辑态生效，经 IPC 由服务端（脱离宿主沙箱）启动 WeaselDeployer.exe /addphrase。
+  // 即时造短语快捷键：仅在预编辑态生效，经 IPC 由服务端（脱离宿主沙箱）启动
+  // WeaselDeployer.exe /addphrase。
   if ((_status.composing || _IsComposing()) && (lParam & 0x80000000) == 0) {
     const auto hk = nova::add_phrase_hotkey();
     if (hk.enabled() && static_cast<UINT>(wParam) == hk.vk) {
@@ -202,10 +203,13 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
         ke.keycode = ibus::Up;
     }
     if (!keyCountToSimulate) {
-      // 真 UI-less 模式（宿主在 UpdateUIElement 中实际自绘 1..9 普通候选列表，看不到 Nova 词块树）：
-      // 纯数字键直接按当前页列表选词，避免被 nova_tree_keys 吞掉（nova-windows#13）。
-      if (_cand->IsUILess() && _status.composing && ke.mask == ibus::NULL_MASK &&
-          ke.keycode >= '1' && ke.keycode <= '9') {
+      // 真 UI-less 模式（宿主在 UpdateUIElement 中实际自绘 1..9
+      // 普通候选列表，看不到 Nova 词块树）：
+      // 纯数字键直接按当前页列表选词，避免被 nova_tree_keys
+      // 吞掉（nova-windows#13）。
+      if (_cand->IsUILess() && _status.composing &&
+          ke.mask == ibus::NULL_MASK && ke.keycode >= '1' &&
+          ke.keycode <= '9') {
         const size_t cand_count = _cand->CandidateCount();
         const size_t idx = static_cast<size_t>(ke.keycode - '1');
         if (idx < cand_count) {
@@ -216,8 +220,9 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
         }
       } else {
         *pfEaten = (BOOL)m_client.ProcessKeyEvent(ke);
-        // 高负载或低帧率窗口会将连续长按退格合并进 lParam 低 16 位 repeatCount（nova-windows#7）：
-        // 编码态下按合并次数补发退格（上限 8 次防卡顿），让长按 Backspace 顺畅连续删码。
+        // 高负载或低帧率窗口会将连续长按退格合并进 lParam 低 16 位
+        // repeatCount（nova-windows#7）： 编码态下按合并次数补发退格（上限 8
+        // 次防卡顿），让长按 Backspace 顺畅连续删码。
         if (*pfEaten && _status.composing && wParam == VK_BACK &&
             !(ke.mask & ibus::RELEASE_MASK)) {
           const int repeatCount = static_cast<int>(lParam & 0xFFFF);
@@ -301,8 +306,9 @@ STDMETHODIMP WeaselTSF::OnTestKeyDown(ITfContext* pContext,
   try {
     _fTestKeyUpPending = FALSE;
     const ULONGLONG now = ::GetTickCount64();
-    // 仅当同一虚拟键在短时间窗口内重复探测（如 Word x64 连续发两次 OnTestKeyDown）才复用结果；
-    // 防止魔兽世界、Qt、Java 等宿主发了 OnTestKeyDown 却不调 OnKeyDown 时吞掉下一颗真实按键（rime/weasel#983）。
+    // 仅当同一虚拟键在短时间窗口内重复探测（如 Word x64 连续发两次
+    // OnTestKeyDown）才复用结果； 防止魔兽世界、Qt、Java 等宿主发了
+    // OnTestKeyDown 却不调 OnKeyDown 时吞掉下一颗真实按键（rime/weasel#983）。
     if (_fTestKeyDownPending && wParam == _testKeyDownWParam &&
         (now - _testKeyDownTick) < 200) {
       *pfEaten = TRUE;
@@ -310,8 +316,8 @@ STDMETHODIMP WeaselTSF::OnTestKeyDown(ITfContext* pContext,
     }
     _fTestKeyDownPending = FALSE;
     const bool wasComposing = _status.composing || _IsComposing();
-    if (!wasComposing && _needSurroundingSync &&
-        wParam >= 'A' && wParam <= 'Z' &&
+    if (!wasComposing && _needSurroundingSync && wParam >= 'A' &&
+        wParam <= 'Z' &&
         ((::GetKeyState(VK_CONTROL) | ::GetKeyState(VK_MENU) |
           ::GetKeyState(VK_LWIN) | ::GetKeyState(VK_RWIN)) &
          0x8000) == 0 &&
@@ -356,8 +362,8 @@ STDMETHODIMP WeaselTSF::OnKeyDown(ITfContext* pContext,
       *pfEaten = TRUE;
     } else {
       const bool wasComposing = _status.composing || _IsComposing();
-      if (!wasComposing && _needSurroundingSync &&
-          wParam >= 'A' && wParam <= 'Z' &&
+      if (!wasComposing && _needSurroundingSync && wParam >= 'A' &&
+          wParam <= 'Z' &&
           ((::GetKeyState(VK_CONTROL) | ::GetKeyState(VK_MENU) |
             ::GetKeyState(VK_LWIN) | ::GetKeyState(VK_RWIN)) &
            0x8000) == 0 &&

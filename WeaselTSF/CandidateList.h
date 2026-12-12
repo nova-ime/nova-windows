@@ -58,11 +58,13 @@ class CCandidateList : public ITfIntegratableCandidateListUIElement,
   // this TSF host creates zero D3D11/D2D/DComp/HWND resources.
   void SetOutOfProcessUI(bool oop) { _oopUI = oop; }
   bool IsOutOfProcessUI() const { return _oopUI; }
-  // 宿主通过 ITfUIElementSink 声明隐藏输入法 UI（_pbShow == FALSE），且未触发假 UI-less 回退。
+  // 宿主通过 ITfUIElementSink 声明隐藏输入法 UI（_pbShow == FALSE），且未触发假
+  // UI-less 回退。
   bool IsUILess() const { return _uiStarted && !_pbShow && !_fakeUILess; }
   // 已确认宿主在 UpdateUIElement 中实际拉取过候选（真 UI-less 游戏）。
   bool IsConfirmedTrueUILess() const { return IsUILess() && _uiElementQueried; }
-  // 宿主接管了 ITfUIElementSink（无论真假 UI-less，均同步一份预编辑到 TSF composition 以保底）。
+  // 宿主接管了 ITfUIElementSink（无论真假 UI-less，均同步一份预编辑到 TSF
+  // composition 以保底）。
   bool HasUILessSink() const { return _uiStarted && !_pbShow; }
   size_t CandidateCount() const;
   std::wstring FirstCandidateText() const;

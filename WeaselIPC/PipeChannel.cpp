@@ -106,7 +106,8 @@ DWORD PipeChannelBase::_Io(HANDLE pipe,
                   : ::ReadFile(pipe, buf, len, NULL, &ov);
   DWORD err = ok ? ERROR_SUCCESS : ::GetLastError();
   if (ok || err == ERROR_IO_PENDING) {
-    if (!ok && ::WaitForSingleObject(ov.hEvent, client_timeout) == WAIT_TIMEOUT) {
+    if (!ok &&
+        ::WaitForSingleObject(ov.hEvent, client_timeout) == WAIT_TIMEOUT) {
       ::CancelIoEx(pipe, &ov);
       ::GetOverlappedResult(pipe, &ov, done, TRUE);  // wait for the cancel
       ::CloseHandle(ov.hEvent);
@@ -135,7 +136,8 @@ size_t PipeChannelBase::_WritePipe(HANDLE pipe, size_t s, char* b) {
   }
   // Never call blocking FlushFileBuffers on client UI threads: FlushFileBuffers
   // ignores FILE_FLAG_OVERLAPPED and hangs forever if the server pipe is stuck
-  // (rime/weasel#1878, #1822). The client immediately reads the reply with timeout.
+  // (rime/weasel#1878, #1822). The client immediately reads the reply with
+  // timeout.
   if (!client_pipe)
     ::FlushFileBuffers(pipe);
   return lwritten;
@@ -184,8 +186,8 @@ HANDLE PipeChannelBase::_ConnectServerPipe(std::wstring& pn) {
   if (!::ConnectNamedPipe(pipe, NULL)) {
     const DWORD err = ::GetLastError();
     // ERROR_PIPE_CONNECTED means a client connected between CreateNamedPipe and
-    // ConnectNamedPipe; treating it as failure leaks a connected pipe with no reader
-    // and hangs the client (rime/weasel#1878).
+    // ConnectNamedPipe; treating it as failure leaks a connected pipe with no
+    // reader and hangs the client (rime/weasel#1878).
     if (err != ERROR_PIPE_CONNECTED) {
       ::CloseHandle(pipe);
       _ThrowCode(err);

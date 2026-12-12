@@ -19,16 +19,17 @@ const wchar_t* const kStages[kStageCount] = {
 
 namespace {
 
-// 各阶段在总进度里的起点。Windows 上实测（小鹤）：读取 13 秒、整理 26 秒、写入 9 秒；
-// 生成和重新部署各约几秒。
+// 各阶段在总进度里的起点。Windows 上实测（小鹤）：读取 13 秒、整理 26 秒、写入
+// 9 秒； 生成和重新部署各约几秒。
 constexpr double kStarts[kStageCount + 1] = {0, 0.05, 0.27, 0.72, 0.87, 1.0};
 
-// prism（拼写索引）要和词表一起换：librime 找不到词库源文件时不核对 prism 是按哪张词表建的，
-// 留着旧的会把编码对到错的词上，打出来全是乱字。
+// prism（拼写索引）要和词表一起换：librime 找不到词库源文件时不核对 prism
+// 是按哪张词表建的， 留着旧的会把编码对到错的词上，打出来全是乱字。
 const wchar_t* const kTables[] = {L"nova_wx.table.bin", L"nova_wx.reverse.bin",
                                   L"nova_wx.table.txt", L"nova.prism.bin",
                                   L"nova.prism.txt"};
-const wchar_t* const kSources[] = {L"nova_wx.dict.yaml", L"nova_wx_jp.dict.yaml"};
+const wchar_t* const kSources[] = {L"nova_wx.dict.yaml",
+                                   L"nova_wx_jp.dict.yaml"};
 
 fs::path aux_dir() {
   return WeaselSharedDataPath() / L"nova_aux";
@@ -60,8 +61,8 @@ std::wstring current() {
 }
 
 std::wstring scheme_name(const std::wstring& id) {
-  const auto p = nova_plugins::find_usable(nova_store::builtin_dir(),
-                                           nova_store::user_dir(), wtou8(id), "aux");
+  const auto p = nova_plugins::find_usable(
+      nova_store::builtin_dir(), nova_store::user_dir(), wtou8(id), "aux");
   return p ? u8tow(p->name) : L"自然码形码";
 }
 
@@ -71,10 +72,12 @@ bool needs_rebuild() {
 }
 
 bool rebuild_if_needed() {
-  // 选着的辅助码插件不在了（删掉了、文件坏了）：回到自然码形码（和 Mac 版 NovaAux.ensureAvailable 一样）。
+  // 选着的辅助码插件不在了（删掉了、文件坏了）：回到自然码形码（和 Mac 版
+  // NovaAux.ensureAvailable 一样）。
   if (current() != nova::kNativeAux &&
-      !nova_plugins::find_usable(nova_store::builtin_dir(), nova_store::user_dir(),
-                                 wtou8(current()), "aux")) {
+      !nova_plugins::find_usable(nova_store::builtin_dir(),
+                                 nova_store::user_dir(), wtou8(current()),
+                                 "aux")) {
     LOG(WARNING) << "Nova: aux plugin " << wtou8(current())
                  << " is gone, switching back to aux-zrm";
     Builder builder;
@@ -193,7 +196,8 @@ bool Builder::run(const std::wstring& scheme) {
     return true;
   }
 
-  // 辅助码插件（用户导入的优先，有问题时用内置的）：codes.tsv 和写进文件头的名字。
+  // 辅助码插件（用户导入的优先，有问题时用内置的）：codes.tsv
+  // 和写进文件头的名字。
   const auto plugin = nova_plugins::find_usable(
       nova_store::builtin_dir(), nova_store::user_dir(), wtou8(scheme), "aux");
   if (!plugin)
@@ -203,9 +207,9 @@ bool Builder::run(const std::wstring& scheme) {
   fs::create_directories(user, ec);
   std::string missing;
   const bool generated = generate(
-      aux_dir() / L"nova_wx.base.txt", plugin->dir / L"codes.tsv", plugin->label,
-      user / kSources[0], user / kSources[1], [this](double p) { set(0, p); },
-      &missing);
+      aux_dir() / L"nova_wx.base.txt", plugin->dir / L"codes.tsv",
+      plugin->label, user / kSources[0], user / kSources[1],
+      [this](double p) { set(0, p); }, &missing);
   auto drop_sources = [&] {
     for (const auto* f : kSources)
       remove_quietly(user / f);
@@ -331,7 +335,8 @@ bool Builder::compile(const std::wstring& user,
   si.hStdError = write_end;
   PROCESS_INFORMATION pi = {};
 
-  // glog 默认写日志文件；要它写到 stderr，才能从管道里读进度。子进程继承这个环境变量。
+  // glog 默认写日志文件；要它写到
+  // stderr，才能从管道里读进度。子进程继承这个环境变量。
   SetEnvironmentVariableW(L"GLOG_logtostderr", L"1");
   std::vector<wchar_t> line(cmd.begin(), cmd.end());
   line.push_back(0);
@@ -378,7 +383,8 @@ bool Builder::compile(const std::wstring& user,
   return true;
 }
 
-// 按 librime 编译词库时的日志推进度（dict_compiler.cc、entry_collector.cc、table.cc）。
+// 按 librime
+// 编译词库时的日志推进度（dict_compiler.cc、entry_collector.cc、table.cc）。
 void Builder::parse(const std::string& line) {
   if (!line.empty() && line[0] == 'E') {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -398,7 +404,8 @@ void Builder::parse(const std::string& line) {
     set(1, passes_ / 2.0);
   } else if (line.find("Pass 3:") != std::string::npos) {
     {
-      // 整理用时约是读取的 2 到 3 倍（Mac 3.2 → 9.3 秒，Windows 13 → 26 秒），按 2.5 倍估。
+      // 整理用时约是读取的 2 到 3 倍（Mac 3.2 → 9.3 秒，Windows 13 → 26
+      // 秒），按 2.5 倍估。
       std::lock_guard<std::mutex> lock(mutex_);
       sorting_ = true;
       sort_began_ = Clock::now();

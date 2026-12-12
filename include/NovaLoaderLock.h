@@ -5,16 +5,18 @@
 
 namespace nova_win {
 
-// Check whether the current thread holds the OS loader lock (DLL_PROCESS_ATTACH /
-// DLL_PROCESS_DETACH / ExitProcess / FreeLibrary). Performing DXGI/D2D teardown
-// or blocking IPC while holding the loader lock causes deadlocks or crashes.
+// Check whether the current thread holds the OS loader lock (DLL_PROCESS_ATTACH
+// / DLL_PROCESS_DETACH / ExitProcess / FreeLibrary). Performing DXGI/D2D
+// teardown or blocking IPC while holding the loader lock causes deadlocks or
+// crashes.
 inline bool IsLoaderLockHeld() {
   using IsLockedFunc = BOOLEAN(NTAPI*)(PRTL_CRITICAL_SECTION);
   static const auto isLocked = reinterpret_cast<IsLockedFunc>(GetProcAddress(
       GetModuleHandleW(L"ntdll.dll"), "RtlIsCriticalSectionLockedByThread"));
   if (!isLocked)
     return true;
-  // PEB::LoaderLock offsets matching Windows x86 and 64-bit (x64/ARM64) layouts.
+    // PEB::LoaderLock offsets matching Windows x86 and 64-bit (x64/ARM64)
+    // layouts.
 #ifdef _WIN64
   constexpr size_t loaderLockOffset = 0x110;
 #else

@@ -139,7 +139,8 @@ class Reader {
   }
   bool ReadWString(std::wstring& out) {
     uint32_t len = 0;
-    if (!ReadU32(len) || len > kMaxStrLen || pos_ + static_cast<size_t>(len) * 2 > buf_.size())
+    if (!ReadU32(len) || len > kMaxStrLen ||
+        pos_ + static_cast<size_t>(len) * 2 > buf_.size())
       return false;
     out.resize(len);
     for (uint32_t i = 0; i < len; ++i) {
@@ -320,9 +321,9 @@ inline bool DecodeUIStyle(const std::wstring& hex, weasel::UIStyle& out) {
       !r.ReadWString(s.current_zhung_icon) ||
       !r.ReadWString(s.current_ascii_icon) ||
       !r.ReadWString(s.current_half_icon) ||
-      !r.ReadWString(s.current_full_icon) ||
-      !r.ReadBool(s.enhanced_position) || !r.ReadBool(s.click_to_capture) ||
-      !r.ReadWString(s.label_text_format) || !r.ReadEnum(s.layout_type) ||
+      !r.ReadWString(s.current_full_icon) || !r.ReadBool(s.enhanced_position) ||
+      !r.ReadBool(s.click_to_capture) || !r.ReadWString(s.label_text_format) ||
+      !r.ReadEnum(s.layout_type) ||
       !r.ReadBool(s.vertical_text_left_to_right) ||
       !r.ReadBool(s.vertical_text_with_wrap) ||
       !r.ReadBool(s.vertical_right_to_left) ||
@@ -339,11 +340,10 @@ inline bool DecodeUIStyle(const std::wstring& hex, weasel::UIStyle& out) {
       !r.ReadI32(s.candidate_text_color) ||
       !r.ReadI32(s.candidate_back_color) ||
       !r.ReadI32(s.candidate_shadow_color) ||
-      !r.ReadI32(s.candidate_border_color) ||
-      !r.ReadI32(s.label_text_color) || !r.ReadI32(s.comment_text_color) ||
-      !r.ReadI32(s.back_color) || !r.ReadI32(s.shadow_color) ||
-      !r.ReadI32(s.border_color) || !r.ReadI32(s.hilited_text_color) ||
-      !r.ReadI32(s.hilited_back_color) ||
+      !r.ReadI32(s.candidate_border_color) || !r.ReadI32(s.label_text_color) ||
+      !r.ReadI32(s.comment_text_color) || !r.ReadI32(s.back_color) ||
+      !r.ReadI32(s.shadow_color) || !r.ReadI32(s.border_color) ||
+      !r.ReadI32(s.hilited_text_color) || !r.ReadI32(s.hilited_back_color) ||
       !r.ReadI32(s.hilited_shadow_color) ||
       !r.ReadI32(s.hilited_candidate_text_color) ||
       !r.ReadI32(s.hilited_candidate_back_color) ||

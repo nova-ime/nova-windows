@@ -1,5 +1,6 @@
 #pragma once
-// 导出日志用的两个纯标准库部件：删去日志里用户的字、写 zip。不依赖 Windows，Mac 上也能单独编译测试：
+// 导出日志用的两个纯标准库部件：删去日志里用户的字、写 zip。不依赖 Windows，Mac
+// 上也能单独编译测试：
 //   clang++ -std=c++17 NovaLogRedact.cpp test.cpp
 // 规则和 Mac 版 sources/NovaLogExport.swift 的 Redactor 一致。
 #include <cstdint>
@@ -10,7 +11,8 @@
 
 namespace nova_log_export {
 
-// 逐行处理日志。librime 和 Nova 的 Lua 在发布版里只有下面几种行会带用户的词或打的字：
+// 逐行处理日志。librime 和 Nova 的 Lua
+// 在发布版里只有下面几种行会带用户的词或打的字：
 // - nova_tree_keys「取不到辅助码，词没写进用户词库：<编码> <词>」
 // - librime 用户词库相关（memory.cc 删词、user_dictionary.cc、user_db.cc）和
 //   词库编译（entry_collector.cc、table.cc）报的词条
@@ -31,7 +33,8 @@ class Redactor {
   std::map<std::string, int> counts_;
 };
 
-// glog 的文件名带机器名和用户名：rime.nova.<机器>.<用户>.log.INFO.<时间>.<pid>.log，去掉这两段。
+// glog
+// 的文件名带机器名和用户名：rime.nova.<机器>.<用户>.log.INFO.<时间>.<pid>.log，去掉这两段。
 // 不是这个格式的原样返回。
 std::string AnonymizedName(const std::string& name);
 
@@ -55,7 +58,12 @@ class ZipWriter {
 };
 
 // zip 里记的修改时间（本地时间）。
-void SetZipTime(ZipWriter& z, int year, int month, int day, int hour, int minute,
+void SetZipTime(ZipWriter& z,
+                int year,
+                int month,
+                int day,
+                int hour,
+                int minute,
                 int second);
 
 }  // namespace nova_log_export

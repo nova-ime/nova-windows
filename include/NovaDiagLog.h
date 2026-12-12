@@ -1,15 +1,19 @@
 #pragma once
-// Nova 诊断日志：少量 INFO 行，只在状态变化时写，写进 %TEMP%\rime.nova\nova_ui.log。
+// Nova 诊断日志：少量 INFO 行，只在状态变化时写，写进
+// %TEMP%\rime.nova\nova_ui.log。
 //
-// 候选面板和 TSF（weasel.dll）跑在打字的那个程序里，NovaServer.exe 是另一个进程。小狼毫自己的
-// DEBUG / LOG() 只走 OutputDebugString，平时什么都不留；这里所有进程写同一个文件，每行带 PID 和
-// 进程名。设置 → 高级 →「导出日志」会把它打包（WeaselDeployer/NovaLogExport.cpp）。
+// 候选面板和 TSF（weasel.dll）跑在打字的那个程序里，NovaServer.exe
+// 是另一个进程。小狼毫自己的 DEBUG / LOG() 只走
+// OutputDebugString，平时什么都不留；这里所有进程写同一个文件，每行带 PID 和
+// 进程名。设置 → 高级
+// →「导出日志」会把它打包（WeaselDeployer/NovaLogExport.cpp）。
 //
 // 只记状态：窗口句柄、HRESULT、进程名、开关值。不记打的字、候选、上屏的字。
 // 文件超过 1 MB 时改名成 nova_ui.old.log 重新开始。
 //
 // 这几个工程用 /Zc:threadSafeInit- 编译，函数里的 static 初始化不是线程安全的，
-// 所以状态放在命名空间级的 inline 变量里（std::mutex 是常量初始化，DLL 加载时就好了）。
+// 所以状态放在命名空间级的 inline 变量里（std::mutex 是常量初始化，DLL
+// 加载时就好了）。
 #include <windows.h>
 #include <cstdarg>
 #include <cstdio>
@@ -21,7 +25,7 @@ namespace nova_diag {
 
 inline std::mutex g_mutex;
 inline std::map<std::string, std::string>* g_seen = nullptr;  // 故意不释放
-inline std::string* g_process = nullptr;                       // 故意不释放
+inline std::string* g_process = nullptr;                      // 故意不释放
 
 inline std::string Format(const char* fmt, ...) {
   char buf[1024];
@@ -56,7 +60,8 @@ inline void WriteLocked(const std::string& msg) {
   WIN32_FILE_ATTRIBUTE_DATA attr;
   if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &attr) &&
       (attr.nFileSizeHigh > 0 || attr.nFileSizeLow > 1024 * 1024))
-    MoveFileExW(path.c_str(), (std::wstring(dir) + L"\\nova_ui.old.log").c_str(),
+    MoveFileExW(path.c_str(),
+                (std::wstring(dir) + L"\\nova_ui.old.log").c_str(),
                 MOVEFILE_REPLACE_EXISTING);
   HANDLE f = CreateFileW(path.c_str(), FILE_APPEND_DATA,
                          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -64,10 +69,10 @@ inline void WriteLocked(const std::string& msg) {
   if (f != INVALID_HANDLE_VALUE) {
     SYSTEMTIME t;
     GetLocalTime(&t);
-    std::string line = Format("I%04u%02u%02u %02u:%02u:%02u.%03u %5lu %s] ",
-                              t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute,
-                              t.wSecond, t.wMilliseconds,
-                              GetCurrentProcessId(), ProcessNameLocked().c_str());
+    std::string line =
+        Format("I%04u%02u%02u %02u:%02u:%02u.%03u %5lu %s] ", t.wYear, t.wMonth,
+               t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds,
+               GetCurrentProcessId(), ProcessNameLocked().c_str());
     line += msg;
     line += "\r\n";
     DWORD written = 0;

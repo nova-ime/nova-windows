@@ -4,8 +4,9 @@
 #include <NovaOptions.h>
 
 namespace {
-// 禁用 Windows 11 对后台驻留进程 NovaServer.exe 的 EcoQoS（效能模式）降频调度（rime/weasel#1250）：
-// NovaServer 常驻词库与语言模型，若闲置后被塞进能效小核，用户恢复打字首键会出现百毫秒级唤醒卡顿。
+// 禁用 Windows 11 对后台驻留进程 NovaServer.exe 的
+// EcoQoS（效能模式）降频调度（rime/weasel#1250）： NovaServer
+// 常驻词库与语言模型，若闲置后被塞进能效小核，用户恢复打字首键会出现百毫秒级唤醒卡顿。
 void DisableEcoQoSThrottling() {
 #ifndef PROCESS_POWER_THROTTLING_CURRENT_VERSION
   struct NOVA_PROCESS_POWER_THROTTLING_STATE {
@@ -141,7 +142,8 @@ void WeaselServerApp::SetupMenuHandlers() {
                           std::bind(explore, WeaselUserDataPath()));
   m_server.AddMenuHandler(ID_WEASELTRAY_LOGDIR,
                           std::bind(explore, WeaselLogPath()));
-  // Nova：「导出日志…」把日志打成 zip 放桌面（WeaselDeployer/NovaLogExport.cpp）。
+  // Nova：「导出日志…」把日志打成 zip
+  // 放桌面（WeaselDeployer/NovaLogExport.cpp）。
   m_server.AddMenuHandler(ID_NOVA_EXPORT_LOGS,
                           std::bind(execute, dir / L"WeaselDeployer.exe",
                                     std::wstring(L"/exportlogs")));
@@ -163,6 +165,6 @@ void WeaselServerApp::SetupMenuHandlers() {
     m_handler->NovaOptionsChanged();
     return true;
   });
-  m_server.AddMenuHandler(ID_NOVA_HELP,
-                          std::bind(open, (dir / L"data" / L"help.html").wstring()));
+  m_server.AddMenuHandler(
+      ID_NOVA_HELP, std::bind(open, (dir / L"data" / L"help.html").wstring()));
 }

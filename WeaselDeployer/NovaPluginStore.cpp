@@ -80,7 +80,8 @@ bool set_enabled(const np::Plugin& p,
   if (on && p.type == "model") {
     const auto map = choices_map();
     for (const auto& other : all) {
-      if (other.type == "model" && other.model_role == p.model_role && other.id != p.id &&
+      if (other.type == "model" && other.model_role == p.model_role &&
+          other.id != p.id &&
           np::is_enabled(map, other.id, other.builtin, other.type)) {
         nova::set_plugin_enabled(u8tow(other.id), false);
       }
@@ -150,9 +151,9 @@ int run(const std::wstring& exe, const std::wstring& args, std::string* out) {
   std::wstring cmd = L"\"" + exe + L"\" " + args;
   std::vector<wchar_t> line(cmd.begin(), cmd.end());
   line.push_back(0);
-  const BOOL started = CreateProcessW(exe.c_str(), line.data(), NULL, NULL,
-                                      TRUE, CREATE_NO_WINDOW, NULL, NULL, &si,
-                                      &pi);
+  const BOOL started =
+      CreateProcessW(exe.c_str(), line.data(), NULL, NULL, TRUE,
+                     CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
   CloseHandle(write_end);
   if (!started) {
     CloseHandle(read_end);
@@ -183,12 +184,15 @@ std::wstring quote(const fs::path& p) {
 
 // zip 里有 .. 或绝对路径就不解（和 Mac 版一样先列一遍再解）。
 // 用 Windows 自带的 tar.exe（bsdtar，Windows 10 1803 起都有）解 zip。
-bool unzip(const fs::path& zip, const fs::path& dir, std::vector<std::string>* problems,
+bool unzip(const fs::path& zip,
+           const fs::path& dir,
+           std::vector<std::string>* problems,
            std::string* failure) {
   const std::wstring tar = tar_exe();
   std::error_code ec;
   if (!fs::exists(tar, ec)) {
-    *failure = u8"系统里没有 tar.exe，解不开 zip。请先解压，再选解开后的文件夹。";
+    *failure =
+        u8"系统里没有 tar.exe，解不开 zip。请先解压，再选解开后的文件夹。";
     return false;
   }
   std::string listing;
@@ -204,16 +208,23 @@ bool unzip(const fs::path& zip, const fs::path& dir, std::vector<std::string>* p
     std::string slashed = entry;
     std::replace(slashed.begin(), slashed.end(), '\\', '/');
     const auto parts = np::split(slashed, '/');
-    const bool absolute = slashed[0] == '/' || (slashed.size() > 1 && slashed[1] == ':');
-    if (absolute || std::find(parts.begin(), parts.end(), "..") != parts.end()) {
+    const bool absolute =
+        slashed[0] == '/' || (slashed.size() > 1 && slashed[1] == ':');
+    if (absolute ||
+        std::find(parts.begin(), parts.end(), "..") != parts.end()) {
       problems->push_back(entry + u8"：zip 里的路径不合规");
     } else if (!parts.empty() && np::is_win_reserved_name(parts.back())) {
-      // 解包前先拦：Windows 无法创建保留设备名文件，tar 会直接失败，只报「解不开」。
+      // 解包前先拦：Windows 无法创建保留设备名文件，tar
+      // 会直接失败，只报「解不开」。
       if (parts.back() == "aux.tsv")
-        problems->push_back(entry + u8"：这是 1.0.5.5 及更早的辅助码插件，aux 是 Windows 保留名，"
-                                    u8"请把 aux.tsv 改名为 codes.tsv（manifest.yaml 的 files: 同步改）后重新打包");
+        problems->push_back(
+            entry +
+            u8"：这是 1.0.5.5 及更早的辅助码插件，aux 是 Windows 保留名，"
+            u8"请把 aux.tsv 改名为 codes.tsv（manifest.yaml 的 files: "
+            u8"同步改）后重新打包");
       else
-        problems->push_back(entry + u8"：文件名是 Windows 保留设备名，无法在 Windows 上安装");
+        problems->push_back(
+            entry + u8"：文件名是 Windows 保留设备名，无法在 Windows 上安装");
     }
   }
   if (!problems->empty())
@@ -262,7 +273,8 @@ std::string norm_zip_entry(std::string s) {
   return s;
 }
 
-// 从 zip 的 Central Directory 读出指定条目的未压缩字节数（不解压文件内容，避免读几百 MB 的 gguf）。
+// 从 zip 的 Central Directory
+// 读出指定条目的未压缩字节数（不解压文件内容，避免读几百 MB 的 gguf）。
 int64_t zip_entry_size(const fs::path& zip, const std::string& target_norm) {
   std::ifstream in(zip, std::ios::binary | std::ios::ate);
   if (!in)
@@ -413,7 +425,8 @@ ImportPreview inspect_plugin(const fs::path& chosen) {
     // 防命令行注入：manifest_entry 只允许常规路径字符（不能含引号或换行）。
     if (manifest_entry.find('"') != std::string::npos)
       return out;
-    if (run(tar, L"-xOf " + quote(source) + L" \"" + u8tow(manifest_entry) + L"\"",
+    if (run(tar,
+            L"-xOf " + quote(source) + L" \"" + u8tow(manifest_entry) + L"\"",
             &manifest_text) != 0 ||
         !np::valid_utf8(manifest_text))
       return out;
@@ -465,7 +478,8 @@ ImportOutcome import_plugin(const fs::path& chosen) {
     fs::create_directories(temp, ec);
     std::string conv_err;
     if (!np::convert_raw_dict_to_plugin_folder(
-            source, temp, syllables ? &*syllables : nullptr, &root, &conv_err)) {
+            source, temp, syllables ? &*syllables : nullptr, &root,
+            &conv_err)) {
       fs::remove_all(temp, ec);
       return fail(conv_err);
     }
@@ -480,8 +494,8 @@ ImportOutcome import_plugin(const fs::path& chosen) {
     }
     root = np::plugin_root(temp);
   }
-  const auto r = np::install_folder(root, user_dir(), builtins,
-                                    syllables ? &*syllables : nullptr, load_base);
+  const auto r = np::install_folder(
+      root, user_dir(), builtins, syllables ? &*syllables : nullptr, load_base);
   if (!temp.empty())
     fs::remove_all(temp, ec);
   if (!r.ok)
@@ -496,13 +510,15 @@ ImportOutcome import_plugin(const fs::path& chosen) {
   nova::bump_plugins_gen();
   out.ok = true;
   out.plugin = r.plugin;
-  std::string text = u8"已导入「" + r.plugin.name + u8"」（" + r.plugin.type_name() + u8"）。";
+  std::string text =
+      u8"已导入「" + r.plugin.name + u8"」（" + r.plugin.type_name() + u8"）。";
   if (r.plugin.type == "model")
     text += u8"模型插件默认关闭，请在列表中勾选启用。";
   if (!r.warnings.empty())
     text += "\n" + np::join(r.warnings, "\n");
   out.message = u8tow(text);
-  LOG(INFO) << "Nova: imported plugin " << r.plugin.id << " from " << source.u8string();
+  LOG(INFO) << "Nova: imported plugin " << r.plugin.id << " from "
+            << source.u8string();
   return out;
 }
 
@@ -543,8 +559,8 @@ bool install_archive(const fs::path& archive,
     root = np::plugin_root(temp);
   }
 
-  const auto r = np::install_folder(root, user_dir(), builtins,
-                                    syllables ? &*syllables : nullptr, load_base);
+  const auto r = np::install_folder(
+      root, user_dir(), builtins, syllables ? &*syllables : nullptr, load_base);
   if (!temp.empty())
     fs::remove_all(temp, ec);
   if (!r.ok)
@@ -557,7 +573,8 @@ bool install_archive(const fs::path& archive,
       break;
     }
   }
-  const bool had_choice = existing_choices.find(r.plugin.id) != existing_choices.end();
+  const bool had_choice =
+      existing_choices.find(r.plugin.id) != existing_choices.end();
   if (!was_installed && !had_choice) {
     // 全新安装：非模型插件默认开启，模型插件默认关闭需手动启用。
     nova::set_plugin_enabled(u8tow(r.plugin.id), r.plugin.type != "model");

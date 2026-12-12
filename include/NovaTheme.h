@@ -1,21 +1,25 @@
 #pragma once
-// Nova 星语的主题选择和读取，候选面板（WeaselUI，跑在各个应用的进程里）和设置窗口
-// （WeaselDeployer /nova）共用。对应 Mac 版 sources/NovaTheme.swift 里的 NovaThemes。
+// Nova
+// 星语的主题选择和读取，候选面板（WeaselUI，跑在各个应用的进程里）和设置窗口
+// （WeaselDeployer /nova）共用。对应 Mac 版 sources/NovaTheme.swift 里的
+// NovaThemes。
 //
 // 选择存在 HKCU\Software\Nova：
 //   NovaTheme          主题编号，或 "auto"（跟随系统，默认）
 //   NovaThemeLight     跟随系统时浅色用哪套（默认 light）
 //   NovaThemeDark      跟随系统时深色用哪套（默认 dark）
-//   NovaThemePath      选中主题为插件时经设置页校验后的 theme.yaml 路径（非插件为空）
-//   NovaThemeLightPath 浅色槽位为插件时经校验的 theme.yaml 路径
-//   NovaThemeDarkPath  深色槽位为插件时经校验的 theme.yaml 路径
+//   NovaThemePath      选中主题为插件时经设置页校验后的 theme.yaml
+//   路径（非插件为空） NovaThemeLightPath 浅色槽位为插件时经校验的 theme.yaml
+//   路径 NovaThemeDarkPath  深色槽位为插件时经校验的 theme.yaml 路径
 //   NovaThemePluginPaths\<id> 设置页校验并启用后的主题插件 theme.yaml 路径
-// 主题文件：安装目录 data\nova_themes\<编号>.yaml 是自带的，用户目录 nova_themes\<编号>.yaml
+// 主题文件：安装目录 data\nova_themes\<编号>.yaml 是自带的，用户目录
+// nova_themes\<编号>.yaml
 // 是用户的，同名时用户的优先；面板进程只读校验后写入注册表的插件路径，不自行判定插件启用状态。
 // 读写主题本身用 nova-ui 的 nova_ui_theme_*。
 //
-// 这里不用 WeaselUtility 里的路径函数：面板在 weasel.dll 里，跑在别的应用的进程中，
-// GetModuleFileName(NULL) 拿到的是那个应用的路径。安装目录从 HKLM 的 WeaselRoot 读。
+// 这里不用 WeaselUtility 里的路径函数：面板在 weasel.dll
+// 里，跑在别的应用的进程中， GetModuleFileName(NULL)
+// 拿到的是那个应用的路径。安装目录从 HKLM 的 WeaselRoot 读。
 #include <windows.h>
 #if !defined(NOVA_THEME_REGISTRY_ONLY) && __has_include(<nova_ui.h>)
 #include <nova_ui.h>
@@ -32,7 +36,8 @@
 #include <string>
 #include <vector>
 
-// Win10 SDK 只在 _WIN32_WINNT >= 0x0A00 时定义它；项目目标版本更低，值本身各版本都认。
+// Win10 SDK 只在 _WIN32_WINNT >= 0x0A00
+// 时定义它；项目目标版本更低，值本身各版本都认。
 #ifndef RRF_SUBKEY_WOW6464KEY
 #define RRF_SUBKEY_WOW6464KEY 0x00010000
 #endif
@@ -57,7 +62,9 @@ inline std::wstring reg_string(HKEY root,
   return L"";
 }
 
-inline std::wstring reg_string(HKEY root, const wchar_t* name, DWORD flags = 0) {
+inline std::wstring reg_string(HKEY root,
+                               const wchar_t* name,
+                               DWORD flags = 0) {
   return reg_string(root, kRegKey, name, flags);
 }
 
@@ -171,8 +178,8 @@ inline void clear_plugin_theme_path(const std::wstring& id) {
 inline void sync_plugin_theme_paths(
     const std::map<std::wstring, std::wstring>& valid_paths) {
   HKEY key = NULL;
-  if (RegOpenKeyExW(HKEY_CURRENT_USER, kPluginPathsKey, 0,
-                    KEY_READ | KEY_WRITE, &key) == ERROR_SUCCESS) {
+  if (RegOpenKeyExW(HKEY_CURRENT_USER, kPluginPathsKey, 0, KEY_READ | KEY_WRITE,
+                    &key) == ERROR_SUCCESS) {
     std::vector<std::wstring> stale;
     for (DWORD i = 0;; ++i) {
       wchar_t name[256] = {0};
@@ -262,7 +269,8 @@ inline std::wstring wide(const char* s) {
   return w;
 }
 
-// 编号对应的文件：用户主题目录 → 自带主题目录 → 设置页校验并写入注册表的主题插件路径。都没有就返回空。
+// 编号对应的文件：用户主题目录 → 自带主题目录 →
+// 设置页校验并写入注册表的主题插件路径。都没有就返回空。
 inline fs::path path_of(const std::wstring& id) {
   if (!valid_theme_id(id))
     return fs::path();
@@ -288,11 +296,12 @@ inline fs::path path_of(const std::wstring& id) {
     return fs::path();
   }
   if (st == ERROR_FILE_NOT_FOUND) {
-    // 升级兼容：旧版尚未生成 NovaThemePluginPaths 子键时，按未显式禁用的主题插件目录回退解析。
+    // 升级兼容：旧版尚未生成 NovaThemePluginPaths
+    // 子键时，按未显式禁用的主题插件目录回退解析。
     DWORD enabled = 1, len = sizeof(enabled);
-    if (RegGetValueW(HKEY_CURRENT_USER,
-                     L"Software\\Nova\\NovaPluginsEnabled", id.c_str(),
-                     RRF_RT_REG_DWORD, NULL, &enabled, &len) == ERROR_SUCCESS &&
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Nova\\NovaPluginsEnabled",
+                     id.c_str(), RRF_RT_REG_DWORD, NULL, &enabled,
+                     &len) == ERROR_SUCCESS &&
         enabled == 0) {
       return fs::path();
     }

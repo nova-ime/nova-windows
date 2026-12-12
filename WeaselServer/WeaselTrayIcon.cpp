@@ -11,7 +11,8 @@ static UINT mode_icon[] = {IDI_ZH, IDI_ZH, IDI_EN, IDI_RELOAD, IDI_FULL_SHAPE};
 static const WCHAR* mode_label[] = {NULL, /*L"中文"*/ NULL, /*L"西文"*/ NULL,
                                     L"Under maintenance", NULL};
 // Nova shows 中/英/全 on the tray icon instead of a tip next to the caret.
-static const WCHAR* mode_tip[] = {L"", L" · 中文", L" · 英文", L"", L" · 中文 · 全角"};
+static const WCHAR* mode_tip[] = {L"", L" · 中文", L" · 英文", L"",
+                                  L" · 中文 · 全角"};
 
 WeaselTrayIcon::WeaselTrayIcon(weasel::UI& ui)
     : m_style(ui.style()),
@@ -74,7 +75,8 @@ void WeaselTrayIcon::ApplyRefresh() {
     m_refresh_pending = false;
     m_refresh_in_progress = true;
   }
-  // Shell_NotifyIcon 同步等托盘宿主（资源管理器，或 MyDockFinder 之类）处理。慢了记一笔（nova-windows#18）。
+  // Shell_NotifyIcon 同步等托盘宿主（资源管理器，或 MyDockFinder
+  // 之类）处理。慢了记一笔（nova-windows#18）。
   const ULONGLONG started = ::GetTickCount64();
   Refresh(state);
   const ULONGLONG took = ::GetTickCount64() - started;

@@ -135,7 +135,8 @@ void HorizontalLayout::DoLayout() {
     height = mintop_of_rows[row_cnt] + height_of_rows[row_cnt] - offsetY;
     width = MAX(width, max_width_of_rows);
   } else {
-    // Only laid-out preedit or auxiliary text contributes trailing spacing (d806ebe).
+    // Only laid-out preedit or auxiliary text contributes trailing spacing
+    // (d806ebe).
     if ((!IsInlinePreedit() && !_context.preedit.str.empty()) ||
         !_context.aux.str.empty())
       height -= _style.spacing;

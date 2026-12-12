@@ -125,16 +125,17 @@ struct NovaData {
   bool has_tree = false, has_list = false, has_cursor = false, has_raw = false,
        has_map = false, has_caret = false;
   int idle_ms = 0;
-  std::wstring input, tree, list, cursor, qp_raw, qp_map, qp_caret, pending_prefix;
+  std::wstring input, tree, list, cursor, qp_raw, qp_map, qp_caret,
+      pending_prefix;
   void clear() { *this = NovaData(); }
   bool operator==(const NovaData& o) const {
     return on == o.on && has_tree == o.has_tree && has_list == o.has_list &&
            has_cursor == o.has_cursor && has_raw == o.has_raw &&
            has_map == o.has_map && has_caret == o.has_caret &&
-           idle_ms == o.idle_ms &&
-           input == o.input && tree == o.tree && list == o.list &&
-           cursor == o.cursor && qp_raw == o.qp_raw && qp_map == o.qp_map &&
-           qp_caret == o.qp_caret && pending_prefix == o.pending_prefix;
+           idle_ms == o.idle_ms && input == o.input && tree == o.tree &&
+           list == o.list && cursor == o.cursor && qp_raw == o.qp_raw &&
+           qp_map == o.qp_map && qp_caret == o.qp_caret &&
+           pending_prefix == o.pending_prefix;
   }
 };
 

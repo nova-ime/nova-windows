@@ -31,7 +31,8 @@ struct SessionStatus {
   RimeStatus status;
   bool __synced;
   RimeSessionId session_id;
-  // Out-of-process candidate UI state (NovaServer renders for non-AppContainer apps).
+  // Out-of-process candidate UI state (NovaServer renders for non-AppContainer
+  // apps).
   bool oop_ui = false;
   bool oop_positioned = false;
   bool oop_visible = false;
@@ -86,9 +87,8 @@ class RimeWithWeaselHandler : public weasel::RequestHandler {
   virtual void UpdateColorTheme(BOOL darkMode);
 
   void OnUpdateUI(std::function<void()> const& cb);
-  void OnTrayStateChanged(
-      std::function<void(const weasel::UIStyle&, const weasel::Status&)> const&
-          cb);
+  void OnTrayStateChanged(std::function<void(const weasel::UIStyle&,
+                                             const weasel::Status&)> const& cb);
 
   // Out-of-process server panel callbacks (invoked on NovaServer's UI thread
   // under Server::WithApiLock).
@@ -98,8 +98,9 @@ class RimeWithWeaselHandler : public weasel::RequestHandler {
                               bool* const scroll_next);
   void HandleServerNovaAction(int kind, int value);
 
-  // 托盘或语言栏菜单改了 Nova 的输入方式、开关（存在注册表里，见 NovaOptions.h）。
-  // 菜单命令可能在服务的消息线程上，不直接碰 Rime 会话：只做记号，下一次按键时再设给所有会话。
+  // 托盘或语言栏菜单改了 Nova 的输入方式、开关（存在注册表里，见
+  // NovaOptions.h）。 菜单命令可能在服务的消息线程上，不直接碰 Rime
+  // 会话：只做记号，下一次按键时再设给所有会话。
   void NovaOptionsChanged() { m_nova_dirty = true; }
 
  private:
@@ -173,8 +174,9 @@ class RimeWithWeaselHandler : public weasel::RequestHandler {
   bool m_global_ascii_mode;
   std::atomic<bool> m_nova_dirty{false};
   void _ApplyNovaOptions(RimeSessionId session_id);
-  // 现在的打法（双拼插件 id、zrm 或 quanpin）和插件的文件夹（给 lua 的 nova_layout_dir，以 \ 结尾）。
-  // 按注册表的打法和 NovaPluginsGen 缓存，变了才重新找（只读一个插件文件夹）。
+  // 现在的打法（双拼插件 id、zrm 或 quanpin）和插件的文件夹（给 lua 的
+  // nova_layout_dir，以 \ 结尾）。 按注册表的打法和 NovaPluginsGen
+  // 缓存，变了才重新找（只读一个插件文件夹）。
   void _NovaResolveLayout();
   std::wstring m_nova_layout_key;
   std::string m_nova_layout = "zrm";
@@ -192,14 +194,17 @@ class RimeWithWeaselHandler : public weasel::RequestHandler {
   std::string m_nova_lm_repick_tau;
   std::string m_nova_lm_reranker;
   std::string m_nova_lm_reranker_weight;
-  // 设置里的「内嵌候选」（nova-macos#26）：设过就盖住 style/inline_preedit。返回 style 变没变。
+  // 设置里的「内嵌候选」（nova-macos#26）：设过就盖住
+  // style/inline_preedit。返回 style 变没变。
   bool _NovaInlineOverride(weasel::UIStyle& style);
   // 「内嵌候选」改了以后，所有会话重新算一遍 inline_preedit。
   void _NovaRefreshInline();
-  // 全拼输入中左 Shift 切英文：先上屏用户实际打的字母（git 不是 yit），和 macOS 的
-  // SquirrelInputController 一致。按下时刻为 0 表示这次左 Shift 没被 Nova 接管。
+  // 全拼输入中左 Shift 切英文：先上屏用户实际打的字母（git 不是 yit），和 macOS
+  // 的 SquirrelInputController 一致。按下时刻为 0 表示这次左 Shift 没被 Nova
+  // 接管。
   bool _NovaQuanpinComposing(RimeSessionId session_id);
-  bool _NovaLeftShift(const weasel::KeyEvent& keyEvent, RimeSessionId session_id);
+  bool _NovaLeftShift(const weasel::KeyEvent& keyEvent,
+                      RimeSessionId session_id);
   ULONGLONG m_nova_lshift_time = 0;
   bool m_nova_lshift_used = false;
   std::string m_nova_lshift_schema;

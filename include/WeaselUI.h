@@ -25,7 +25,8 @@ enum ClientCapabilities {
 };
 
 // 标记宿主进程正在退出（DLL_PROCESS_DETACH 且 pvReserved != nullptr），
-// 避免在 Windows Loader Lock 下释放 D3D11/D2D/DComp/WIC COM 对象引发死锁或崩溃。
+// 避免在 Windows Loader Lock 下释放 D3D11/D2D/DComp/WIC COM
+// 对象引发死锁或崩溃。
 void MarkProcessTerminating();
 
 // Immutable UI frame posted from NovaServer's IPC worker threads onto
@@ -69,7 +70,8 @@ class UI {
   // 更新界面显示内容
   void Update(Context const& ctx, Status const& status);
   // Actor entry point for NovaServer's out-of-process UI renderer: copies the
-  // snapshot safely and coalesces onto the UI thread without touching D2D off-thread.
+  // snapshot safely and coalesces onto the UI thread without touching D2D
+  // off-thread.
   void PostServerSnapshot(ServerUiSnapshot snapshot);
   Context& ctx() { return ctx_; }
   Status& status() { return status_; }

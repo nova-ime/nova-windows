@@ -1,7 +1,8 @@
 #pragma once
 // 将本地 .scel 细胞词库或 Rime .dict.yaml / .tsv / .txt 文本词库直接转换为
-// 符合 Nova 规范的 type: dict 插件目录，供 nova_plugins::install_folder 校验与安装。
-// 与 macOS NovaPluginsApp/DictImporter.swift、scripts/scel2plugin.py 保持一致。
+// 符合 Nova 规范的 type: dict 插件目录，供 nova_plugins::install_folder
+// 校验与安装。 与 macOS
+// NovaPluginsApp/DictImporter.swift、scripts/scel2plugin.py 保持一致。
 
 #include "NovaPlugins.h"
 
@@ -35,7 +36,8 @@ namespace dict_detail {
 
 inline uint16_t read_u16_le(const std::string& data, size_t off) {
   return static_cast<uint16_t>(static_cast<unsigned char>(data[off])) |
-         (static_cast<uint16_t>(static_cast<unsigned char>(data[off + 1])) << 8);
+         (static_cast<uint16_t>(static_cast<unsigned char>(data[off + 1]))
+          << 8);
 }
 
 inline void append_utf8(std::string& out, uint32_t cp) {
@@ -73,7 +75,8 @@ inline std::string decode_utf16_le_z(const std::string& data,
     if (u >= 0xD800 && u <= 0xDBFF && i + 3 < end) {
       uint16_t low = read_u16_le(data, i + 2);
       if (low >= 0xDC00 && low <= 0xDFFF) {
-        cp = 0x10000u + (((uint32_t)(u - 0xD800u) << 10) | (uint32_t)(low - 0xDC00u));
+        cp = 0x10000u +
+             (((uint32_t)(u - 0xD800u) << 10) | (uint32_t)(low - 0xDC00u));
         i += 2;
       }
     }
@@ -134,8 +137,10 @@ struct RawEntry {
 inline bool has_scel_magic(const std::string& data) {
   if (data.size() < 8)
     return false;
-  static const unsigned char kM1[8] = {0x40, 0x15, 0x00, 0x00, 0x44, 0x43, 0x53, 0x01};
-  static const unsigned char kM2[8] = {0x40, 0x15, 0x00, 0x00, 0x45, 0x43, 0x53, 0x01};
+  static const unsigned char kM1[8] = {0x40, 0x15, 0x00, 0x00,
+                                       0x44, 0x43, 0x53, 0x01};
+  static const unsigned char kM2[8] = {0x40, 0x15, 0x00, 0x00,
+                                       0x45, 0x43, 0x53, 0x01};
   return std::memcmp(data.data(), kM1, 8) == 0 ||
          std::memcmp(data.data(), kM2, 8) == 0;
 }
@@ -209,7 +214,8 @@ inline bool parse_scel(const std::string& data,
       pos += 2;
       if (pos + ext_len > total)
         break;
-      const int freq = ext_len >= 2 ? static_cast<int>(read_u16_le(data, pos)) : 100;
+      const int freq =
+          ext_len >= 2 ? static_cast<int>(read_u16_le(data, pos)) : 100;
       pos += ext_len;
       if (valid_py && !word.empty() && utf8_char_count(word) == syl_count)
         entries->push_back({word, py_joined, (std::max)(1, freq)});
@@ -312,7 +318,8 @@ inline std::string make_plugin_id(const std::string& stem) {
   std::string ascii;
   bool prev_dash = false;
   for (unsigned char c : lower(stem)) {
-    if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+    if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' ||
+        c == '-') {
       ascii.push_back(static_cast<char>(c));
       prev_dash = false;
     } else if (!prev_dash && !ascii.empty()) {
@@ -367,7 +374,8 @@ inline bool convert_raw_dict_to_plugin_folder(
   std::string meta_name, meta_desc;
   std::vector<dict_detail::RawEntry> entries;
   if (ext == ".scel" || dict_detail::has_scel_magic(data)) {
-    if (!dict_detail::parse_scel(data, &meta_name, &meta_desc, &entries, err_out))
+    if (!dict_detail::parse_scel(data, &meta_name, &meta_desc, &entries,
+                                 err_out))
       return false;
   } else {
     if (!valid_utf8(data)) {
@@ -399,7 +407,9 @@ inline bool convert_raw_dict_to_plugin_folder(
 
   if (dedup.empty()) {
     if (err_out)
-      *err_out = u8"未解析出有效词条（需包含「词条<Tab>空格分隔全拼」或标准 .scel 词库）。";
+      *err_out =
+          u8"未解析出有效词条（需包含「词条<Tab>空格分隔全拼」或标准 .scel "
+          u8"词库）。";
     return false;
   }
 
@@ -442,16 +452,13 @@ inline bool convert_raw_dict_to_plugin_folder(
     desc = desc.substr(0, 180);
 
   const std::string manifest =
-      "id: " + plugin_id + "\n" +
-      "type: dict\n" +
+      "id: " + plugin_id + "\n" + "type: dict\n" +
       "name: " + dict_detail::yaml_quote(display_name) + "\n" +
       "description: " + dict_detail::yaml_quote(desc) + "\n" +
-      "version: 1.0.0\n" +
-      "author: " + dict_detail::yaml_quote(u8"用户导入") + "\n" +
-      "license: \"Custom\"\n" +
-      "source: " + dict_detail::yaml_quote(source.filename().u8string()) + "\n" +
-      "files:\n" +
-      "  words.tsv: " + digest + "\n";
+      "version: 1.0.0\n" + "author: " + dict_detail::yaml_quote(u8"用户导入") +
+      "\n" + "license: \"Custom\"\n" +
+      "source: " + dict_detail::yaml_quote(source.filename().u8string()) +
+      "\n" + "files:\n" + "  words.tsv: " + digest + "\n";
 
   const auto plugin_dir = temp_root / std::filesystem::u8path(plugin_id);
   std::error_code ec;

@@ -43,7 +43,8 @@ STDMETHODIMP WeaselTSF::OnEndEdit(ITfContext* pContext,
         if (_pComposition &&
             _pComposition->GetRange(&pRangeComposition) == S_OK &&
             pRangeComposition) {
-          if (pSelRange && !IsRangeCovered(ecReadOnly, pSelRange, pRangeComposition))
+          if (pSelRange &&
+              !IsRangeCovered(ecReadOnly, pSelRange, pRangeComposition))
             _AbortComposition(true);
         }
       }

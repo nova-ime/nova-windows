@@ -155,8 +155,10 @@ void WeaselPanel::_UpdateIdleTimer() {
     m_idleTimer = 0;
   }
   if (!m_preview_mode && m_status.composing && m_ctx.nova.idle_ms > 0) {
-    const UINT ms = (std::min<UINT>)(
-        10000U, (std::max<UINT>)(50U, static_cast<UINT>(m_ctx.nova.idle_ms)));
+    const UINT ms =
+        (std::min<UINT>)(10000U,
+                         (std::max<UINT>)(50U, static_cast<UINT>(
+                                                   m_ctx.nova.idle_ms)));
     m_idleTimer = ::SetTimer(m_hWnd, IDLE_TIMER, ms, NULL);
   }
 }
@@ -409,8 +411,8 @@ void WeaselPanel::MoveTo(RECT rc) {
     // it on commit without sending an empty context), so take the new caret.
     // The TSF side reports the start of the composition, which only moves when
     // a new composition starts elsewhere or the text reflows: follow it then.
-    const bool moved = abs(rc.left - m_inputPos.left) > 4 ||
-                       abs(rc.top - m_inputPos.top) > 4;
+    const bool moved =
+        abs(rc.left - m_inputPos.left) > 4 || abs(rc.top - m_inputPos.top) > 4;
     if (!::IsWindowVisible(m_hWnd) || moved)
       m_nova_anchored = false;
     if (!m_nova_anchored) {
@@ -471,7 +473,8 @@ bool WeaselPanel::_ResizeWindow() {
 bool WeaselPanel::_ResizeWindowTo(const CSize& size) {
   if (!m_hWnd || !m_pD2D || IsLoaderLockHeld())
     return false;
-  // Reject invalid signed dimensions before OnResize converts them to UINT (d806ebe).
+  // Reject invalid signed dimensions before OnResize converts them to UINT
+  // (d806ebe).
   if (size.cx <= 0 || size.cy <= 0) {
     DEBUG << "Skipping invalid candidate window size: " << size.cx << "x"
           << size.cy;
@@ -645,8 +648,9 @@ NovaRenderer::Style WeaselPanel::_NovaStyle() const {
 void WeaselPanel::_RefreshNova() {
   RECT work{0, 0, 1920, 1080};
   if (HMONITOR mon = MonitorFromRect(&m_inputPos, MONITOR_DEFAULTTONEAREST)) {
-    // 多显示器混合 DPI（如主屏 100% + 副屏 200%）：先按目标屏幕有效 DPI 更新缩放比，
-    // 再计算布局与窗口尺寸，避免跨屏首帧拿旧屏幕 DPI 算错大小与位置（rime/weasel#28、#1966）。
+    // 多显示器混合 DPI（如主屏 100% + 副屏 200%）：先按目标屏幕有效 DPI
+    // 更新缩放比， 再计算布局与窗口尺寸，避免跨屏首帧拿旧屏幕 DPI
+    // 算错大小与位置（rime/weasel#28、#1966）。
     m_pD2D->UpdateDpiForMonitor(mon);
     MONITORINFO info;
     info.cbSize = sizeof(MONITORINFO);
@@ -661,10 +665,12 @@ void WeaselPanel::_RefreshNova() {
     // lower third of the screen or the full tree does not fit below.
     const int margin = (int)std::ceil(8 * scale);
     const int min_width = (int)std::ceil(480 * scale);
-    int start = m_inputPos.left - (int)std::ceil(NovaRenderer::Edge(style) * scale);
-    m_nova_left = (std::max<int>)(
-        work.left + margin,
-        (std::min<int>)(start, work.right - min_width - margin));
+    int start =
+        m_inputPos.left - (int)std::ceil(NovaRenderer::Edge(style) * scale);
+    m_nova_left =
+        (std::max<int>)(work.left + margin,
+                        (std::min<int>)(start,
+                                        work.right - min_width - margin));
     m_nova_max_width = (work.right - margin - m_nova_left) / scale;
     const int below = m_inputPos.bottom - 4;
     const bool lower_part =
@@ -802,9 +808,9 @@ BOOL WeaselPanel::Create(HWND parent, bool preview_mode) {
   // 诊断：每个进程第一次建窗记一行，之后只有成败变化才记。
   nova_diag::LogIfChanged(
       "panel.Create",
-      m_hWnd ? std::string("ok")
-             : nova_diag::Format("CreateWindowEx failed err=%lu",
-                                 GetLastError()),
+      m_hWnd
+          ? std::string("ok")
+          : nova_diag::Format("CreateWindowEx failed err=%lu", GetLastError()),
       nova_diag::Format("hwnd=0x%p parent=0x%p preview=%d", m_hWnd, parent,
                         preview_mode ? 1 : 0));
   if (m_hWnd) {
@@ -937,7 +943,8 @@ void WeaselPanel::DoPaint() {
     return;
   }
   // Use Present(0, 0) instead of VSync Present(1, 0): DComp flip-sequential
-  // already synchronizes with DWM without stalling host/game UI threads (#1688, #1500).
+  // already synchronizes with DWM without stalling host/game UI threads (#1688,
+  // #1500).
   HRESULT hrPresent = m_pD2D->swapChain->Present(0, 0);
   if (FAILED(hrPresent)) {
     DEBUG << "Present failed: " << HRESULTToString(hrPresent);

@@ -1,4 +1,5 @@
-// 不用 stdafx.h：只用标准库，在 vcxproj 里关掉了预编译头，Mac 上也能单独编译测试。
+// 不用 stdafx.h：只用标准库，在 vcxproj 里关掉了预编译头，Mac
+// 上也能单独编译测试。
 #include "NovaLogRedact.h"
 
 #include <algorithm>
@@ -7,7 +8,8 @@
 
 namespace nova_log_export {
 
-const char Redactor::kMark[] = "[\xE5\xB7\xB2\xE5\x88\xA0\xE5\x8E\xBB]";  // [已删去]
+const char Redactor::kMark[] =
+    "[\xE5\xB7\xB2\xE5\x88\xA0\xE5\x8E\xBB]";  // [已删去]
 
 namespace {
 
@@ -37,7 +39,8 @@ bool FromUserWordSource(const std::string& line) {
     while (pos != std::string::npos) {
       size_t i = pos + needle.size();
       size_t digits = i;
-      while (i < line.size() && std::isdigit(static_cast<unsigned char>(line[i])))
+      while (i < line.size() &&
+             std::isdigit(static_cast<unsigned char>(line[i])))
         ++i;
       if (i > digits && line.compare(i, 2, "] ") == 0)
         return true;
@@ -47,8 +50,12 @@ bool FromUserWordSource(const std::string& line) {
   return false;
 }
 
-// 把 open...close 之间的内容（含括号本身时 keep_delims=false）换成 placeholder。
-bool ReplaceDelimited(std::string& line, char open, char close, bool keep_delims,
+// 把 open...close 之间的内容（含括号本身时 keep_delims=false）换成
+// placeholder。
+bool ReplaceDelimited(std::string& line,
+                      char open,
+                      char close,
+                      bool keep_delims,
                       const std::string& placeholder) {
   std::string out;
   bool changed = false;
@@ -95,7 +102,9 @@ bool ReplaceNonAscii(std::string& line, const std::string& placeholder) {
 }
 
 // prefix 之后到行尾换成 mark。
-bool CutAfter(std::string& line, const std::string& prefix, bool at_start,
+bool CutAfter(std::string& line,
+              const std::string& prefix,
+              bool at_start,
               const std::string& mark) {
   size_t pos = line.find(prefix);
   if (pos == std::string::npos || (at_start && pos != 0))
@@ -133,24 +142,32 @@ std::string Redactor::Line(const std::string& input) {
     }
   }
   if (home_hit)
-    ++counts_["\xE7\x94\xA8\xE6\x88\xB7\xE7\x9B\xAE\xE5\xBD\x95\xE8\xB7\xAF\xE5\xBE\x84\xE6\x8D\xA2\xE6\x88\x90 " +
-              replacement_];  // 用户目录路径换成 <replacement>
+    ++counts_
+        ["\xE7\x94\xA8\xE6\x88\xB7\xE7\x9B\xAE\xE5\xBD\x95\xE8\xB7\xAF\xE5\xBE"
+         "\x84\xE6\x8D\xA2\xE6\x88\x90 " +
+         replacement_];  // 用户目录路径换成 <replacement>
   // 词没写进用户词库：
   if (CutAfter(line,
-               "\xE8\xAF\x8D\xE6\xB2\xA1\xE5\x86\x99\xE8\xBF\x9B\xE7\x94\xA8\xE6\x88\xB7"
+               "\xE8\xAF\x8D\xE6\xB2\xA1\xE5\x86\x99\xE8\xBF\x9B\xE7\x94\xA8"
+               "\xE6\x88\xB7"
                "\xE8\xAF\x8D\xE5\xBA\x93\xEF\xBC\x9A",
                false, mark))
-    ++counts_["nova_tree_keys \xE6\xB2\xA1\xE5\xAD\x98\xE8\xBF\x9B\xE8\xAF\x8D\xE5\xBA\x93\xE7\x9A\x84\xE8\xAF\x8D"];  // 没存进词库的词
+    ++counts_
+        ["nova_tree_keys "
+         "\xE6\xB2\xA1\xE5\xAD\x98\xE8\xBF\x9B\xE8\xAF\x8D\xE5\xBA\x93\xE7\x9A"
+         "\x84\xE8\xAF\x8D"];  // 没存进词库的词
   if (CutAfter(line, "installation id: ", false, mark))
     ++counts_["installation id"];
   if (CutAfter(line, "Running on machine: ", true, mark))
     ++counts_["\xE6\x9C\xBA\xE5\x99\xA8\xE5\x90\x8D"];  // 机器名
   if (FromUserWordSource(line)) {
-    // 词在引号里，编码在方括号里，其余非 ASCII 也删。glog 行头「...] 」不能当方括号删，
-    // 所以只处理行头之后的部分。先用 ASCII 占位符，最后再换成标记，免得删非 ASCII 时删掉标记本身。
+    // 词在引号里，编码在方括号里，其余非 ASCII 也删。glog 行头「...]
+    // 」不能当方括号删， 所以只处理行头之后的部分。先用 ASCII
+    // 占位符，最后再换成标记，免得删非 ASCII 时删掉标记本身。
     const std::string placeholder = "\x01";
     size_t head = line.find("] ");
-    std::string prefix = head == std::string::npos ? "" : line.substr(0, head + 2);
+    std::string prefix =
+        head == std::string::npos ? "" : line.substr(0, head + 2);
     std::string body = head == std::string::npos ? line : line.substr(head + 2);
     bool changed = ReplaceDelimited(body, '\'', '\'', true, placeholder);
     changed = ReplaceDelimited(body, '[', ']', false, placeholder) || changed;
@@ -164,9 +181,12 @@ std::string Redactor::Line(const std::string& input) {
     }
     line = prefix + out;
     if (changed)
-      ++counts_["librime \xE7\x94\xA8\xE6\x88\xB7\xE8\xAF\x8D\xE5\xBA\x93/"
-                "\xE8\xAF\x8D\xE5\xBA\x93\xE7\xBC\x96\xE8\xAF\x91\xE6\x97\xA5\xE5\xBF\x97"
-                "\xE9\x87\x8C\xE7\x9A\x84\xE8\xAF\x8D\xE6\x9D\xA1"];  // librime 用户词库/词库编译日志里的词条
+      ++counts_
+          ["librime \xE7\x94\xA8\xE6\x88\xB7\xE8\xAF\x8D\xE5\xBA\x93/"
+           "\xE8\xAF\x8D\xE5\xBA\x93\xE7\xBC\x96\xE8\xAF\x91\xE6\x97\xA5\xE5"
+           "\xBF\x97"
+           "\xE9\x87\x8C\xE7\x9A\x84\xE8\xAF\x8D\xE6\x9D\xA1"];  // librime
+                                                                 // 用户词库/词库编译日志里的词条
   }
   return line;
 }
@@ -176,8 +196,9 @@ std::string AnonymizedName(const std::string& name) {
   if (name.compare(0, 5, "rime.") != 0)
     return name;
   size_t i = 5;
-  while (i < name.size() && (std::isalpha(static_cast<unsigned char>(name[i])) ||
-                             name[i] == '_' || name[i] == '-'))
+  while (i < name.size() &&
+         (std::isalpha(static_cast<unsigned char>(name[i])) || name[i] == '_' ||
+          name[i] == '-'))
     ++i;
   if (i == 5 || i >= name.size() || name[i] != '.')
     return name;
@@ -229,7 +250,12 @@ const uint16_t kUtf8Flag = 1 << 11;
 
 }  // namespace
 
-void SetZipTime(ZipWriter& z, int year, int month, int day, int hour, int minute,
+void SetZipTime(ZipWriter& z,
+                int year,
+                int month,
+                int day,
+                int hour,
+                int minute,
                 int second) {
   z.time_ = static_cast<uint16_t>((hour << 11) | (minute << 5) | (second / 2));
   z.date_ = static_cast<uint16_t>(((year - 1980) << 9) | (month << 5) | day);

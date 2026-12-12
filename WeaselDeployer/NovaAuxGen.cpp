@@ -1,4 +1,5 @@
-// 不用 stdafx.h：这个文件只用标准库，在 vcxproj 里关掉了预编译头，Mac 上也能单独编译测试：
+// 不用 stdafx.h：这个文件只用标准库，在 vcxproj 里关掉了预编译头，Mac
+// 上也能单独编译测试：
 //   clang++ -std=c++17 -O2 NovaAuxGen.cpp test_main.cpp
 #include "NovaAuxGen.h"
 
@@ -37,13 +38,18 @@ bool read_file(const std::filesystem::path& path, std::string* out) {
   std::ifstream in(path, std::ios::binary);
   if (!in)
     return false;
-  out->assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  out->assign(std::istreambuf_iterator<char>(in),
+              std::istreambuf_iterator<char>());
   return true;
 }
 
-std::string header(const std::string& name, const std::string& label, const char* imports) {
-  std::string h = u8"# 由星语按" + label + u8"辅助码生成（词库来自万象拼音，CC-BY-4.0），不要手改。\n";
-  h += "---\nname: " + name + "\nversion: \"wx\"\nsort: by_weight\nuse_preset_vocabulary: false\n";
+std::string header(const std::string& name,
+                   const std::string& label,
+                   const char* imports) {
+  std::string h = u8"# 由星语按" + label +
+                  u8"辅助码生成（词库来自万象拼音，CC-BY-4.0），不要手改。\n";
+  h += "---\nname: " + name +
+       "\nversion: \"wx\"\nsort: by_weight\nuse_preset_vocabulary: false\n";
   if (imports)
     h += std::string("import_tables:\n  - ") + imports + "\n";
   h += "...\n";

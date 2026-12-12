@@ -31,15 +31,19 @@ constexpr uintmax_t kMaxFileBytes = 5 * 1024 * 1024;
 
 // {8477793C-C788-4092-AFBC-3644BF64CD59}，同 WeaselTSF/Globals.cpp。
 const GUID kNovaTextService = {
-    0x8477793c, 0xc788, 0x4092, {0xaf, 0xbc, 0x36, 0x44, 0xbf, 0x64, 0xcd, 0x59}};
+    0x8477793c,
+    0xc788,
+    0x4092,
+    {0xaf, 0xbc, 0x36, 0x44, 0xbf, 0x64, 0xcd, 0x59}};
 
 std::string Utf8(const std::wstring& w) {
   if (w.empty())
     return {};
-  int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), NULL, 0, NULL,
-                              NULL);
+  int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), NULL, 0,
+                              NULL, NULL);
   std::string s(n, '\0');
-  WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), &s[0], n, NULL, NULL);
+  WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), &s[0], n, NULL,
+                      NULL);
   return s;
 }
 
@@ -59,23 +63,29 @@ std::wstring Env(const wchar_t* name) {
 }
 
 // view：KEY_WOW64_64KEY 读 64 位视图（安装器用 SetRegView 64 写的键）。
-std::wstring RegString(HKEY root, const wchar_t* key, const wchar_t* name,
+std::wstring RegString(HKEY root,
+                       const wchar_t* key,
+                       const wchar_t* name,
                        REGSAM view = 0) {
   HKEY h;
   if (RegOpenKeyExW(root, key, 0, KEY_READ | view, &h) != ERROR_SUCCESS)
     return L"";
   wchar_t buf[512] = {0};
   DWORD size = sizeof(buf);
-  const LSTATUS st = RegGetValueW(h, NULL, name, RRF_RT_REG_SZ, NULL, buf, &size);
+  const LSTATUS st =
+      RegGetValueW(h, NULL, name, RRF_RT_REG_SZ, NULL, buf, &size);
   RegCloseKey(h);
   return st == ERROR_SUCCESS ? std::wstring(buf) : std::wstring();
 }
 
-DWORD RegDword(HKEY root, const wchar_t* key, const wchar_t* name, DWORD fallback,
+DWORD RegDword(HKEY root,
+               const wchar_t* key,
+               const wchar_t* name,
+               DWORD fallback,
                DWORD flags = 0) {
   DWORD v = 0, size = sizeof(v);
-  if (RegGetValueW(root, key, name, RRF_RT_REG_DWORD | flags, NULL, &v, &size) !=
-      ERROR_SUCCESS)
+  if (RegGetValueW(root, key, name, RRF_RT_REG_DWORD | flags, NULL, &v,
+                   &size) != ERROR_SUCCESS)
     return fallback;
   return v;
 }
@@ -87,10 +97,15 @@ std::string Stamp(const tm& t, const char* fmt) {
 }
 
 // 注册表里一个键下的所有值，一行一个；字符串里的用户目录换成 %USERPROFILE%。
-void DumpKey(std::ostringstream& out, HKEY root, const std::wstring& path,
-             REGSAM view, const std::string& home, int depth = 0) {
+void DumpKey(std::ostringstream& out,
+             HKEY root,
+             const std::wstring& path,
+             REGSAM view,
+             const std::string& home,
+             int depth = 0) {
   HKEY key;
-  if (RegOpenKeyExW(root, path.c_str(), 0, KEY_READ | view, &key) != ERROR_SUCCESS) {
+  if (RegOpenKeyExW(root, path.c_str(), 0, KEY_READ | view, &key) !=
+      ERROR_SUCCESS) {
     out << "  (" << Utf8(path) << " 不存在)\n";
     return;
   }
@@ -104,8 +119,8 @@ void DumpKey(std::ostringstream& out, HKEY root, const std::wstring& path,
       break;
     std::vector<BYTE> data(size + 2, 0);
     name_len = 256;
-    if (RegEnumValueW(key, i, name, &name_len, NULL, &type, data.data(), &size) !=
-        ERROR_SUCCESS)
+    if (RegEnumValueW(key, i, name, &name_len, NULL, &type, data.data(),
+                      &size) != ERROR_SUCCESS)
       continue;
     std::string text;
     if (type == REG_SZ || type == REG_EXPAND_SZ) {
@@ -117,7 +132,8 @@ void DumpKey(std::ostringstream& out, HKEY root, const std::wstring& path,
     } else if (type == REG_QWORD && size >= 8) {
       text = std::to_string(*(const unsigned long long*)data.data());
     } else {
-      text = "<" + std::to_string(size) + " 字节, 类型 " + std::to_string(type) + ">";
+      text = "<" + std::to_string(size) + " 字节, 类型 " +
+             std::to_string(type) + ">";
     }
     values[name_len ? std::wstring(name, name_len) : L"(默认)"] = text;
   }
@@ -139,25 +155,31 @@ void DumpKey(std::ostringstream& out, HKEY root, const std::wstring& path,
 
 const char* ArchName(USHORT machine) {
   switch (machine) {
-    case IMAGE_FILE_MACHINE_AMD64: return "x64";
-    case IMAGE_FILE_MACHINE_I386: return "x86";
-    case IMAGE_FILE_MACHINE_ARM64: return "ARM64";
-    case IMAGE_FILE_MACHINE_ARMNT: return "ARM";
-    default: return "?";
+    case IMAGE_FILE_MACHINE_AMD64:
+      return "x64";
+    case IMAGE_FILE_MACHINE_I386:
+      return "x86";
+    case IMAGE_FILE_MACHINE_ARM64:
+      return "ARM64";
+    case IMAGE_FILE_MACHINE_ARMNT:
+      return "ARM";
+    default:
+      return "?";
   }
 }
 
 std::string CpuText() {
   std::string text;
   using Fn = BOOL(WINAPI*)(HANDLE, USHORT*, USHORT*);
-  auto fn = (Fn)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "IsWow64Process2");
+  auto fn =
+      (Fn)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "IsWow64Process2");
   USHORT process = 0, native = 0;
   if (fn && fn(GetCurrentProcess(), &process, &native)) {
     text = ArchName(native);
   } else {
     SYSTEM_INFO si;
     GetNativeSystemInfo(&si);
-    text = si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64 ? "x64"
+    text = si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64   ? "x64"
            : si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64 ? "ARM64"
            : si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_INTEL ? "x86"
                                                                        : "?";
@@ -218,7 +240,8 @@ BOOL CALLBACK OnMonitor(HMONITOR mon, HDC, LPRECT, LPARAM lp) {
   return TRUE;
 }
 
-// Nova 的 TSF 输入法配置：装了几个、启没启用。ACTIVE 指的是导出这个进程当前的状态，不代表游戏里的状态。
+// Nova 的 TSF 输入法配置：装了几个、启没启用。ACTIVE
+// 指的是导出这个进程当前的状态，不代表游戏里的状态。
 std::vector<std::string> NovaProfiles() {
   std::vector<std::string> lines;
   CComPtr<ITfInputProcessorProfileMgr> mgr;
@@ -247,12 +270,13 @@ std::vector<std::string> NovaProfiles() {
     std::ostringstream out;
     char lang[16];
     snprintf(lang, sizeof(lang), "%04x", p.langid);
-    out << "  " << (nova ? "Nova " : "其他输入法 ") << Utf8(clsid) << " 语言 " << lang
-        << " 启用=" << ((p.dwFlags & TF_IPP_FLAG_ENABLED) ? 1 : 0)
+    out << "  " << (nova ? "Nova " : "其他输入法 ") << Utf8(clsid) << " 语言 "
+        << lang << " 启用=" << ((p.dwFlags & TF_IPP_FLAG_ENABLED) ? 1 : 0)
         << " 当前=" << ((p.dwFlags & TF_IPP_FLAG_ACTIVE) ? 1 : 0);
     lines.push_back(out.str());
   }
-  lines.push_back("  启用的键盘布局（非输入法）: " + std::to_string(keyboard_layouts));
+  lines.push_back("  启用的键盘布局（非输入法）: " +
+                  std::to_string(keyboard_layouts));
   return lines;
 }
 
@@ -275,22 +299,25 @@ std::vector<std::string> NovaProcesses() {
   return lines;
 }
 
-std::string InfoText(const tm& now, const std::vector<std::string>& included,
-                     const Redactor& redactor, const std::string& home) {
+std::string InfoText(const tm& now,
+                     const std::vector<std::string>& included,
+                     const Redactor& redactor,
+                     const std::string& home) {
   std::ostringstream out;
   Redactor paths(home, "%USERPROFILE%");
   out << "Nova 星语 诊断信息\n";
   out << "导出时间: " << Stamp(now, "%Y-%m-%d %H:%M:%S %z") << "\n";
   const wchar_t* uninst =
       L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Nova";
-  // 安装器的卸载键写在 32 位视图（WOW6432Node），旧版可能在 64 位视图，两边都查。
+  // 安装器的卸载键写在 32 位视图（WOW6432Node），旧版可能在 64
+  // 位视图，两边都查。
   std::wstring version =
       RegString(HKEY_LOCAL_MACHINE, uninst, L"DisplayVersion", KEY_WOW64_32KEY);
   if (version.empty())
-    version =
-        RegString(HKEY_LOCAL_MACHINE, uninst, L"DisplayVersion", KEY_WOW64_64KEY);
-  out << "Nova 版本: " << (version.empty() ? "?" : Utf8(version))
-      << "（小狼毫 " << WEASEL_VERSION << "）\n";
+    version = RegString(HKEY_LOCAL_MACHINE, uninst, L"DisplayVersion",
+                        KEY_WOW64_64KEY);
+  out << "Nova 版本: " << (version.empty() ? "?" : Utf8(version)) << "（小狼毫 "
+      << WEASEL_VERSION << "）\n";
   wchar_t exe[MAX_PATH] = {0};
   GetModuleFileNameW(NULL, exe, MAX_PATH);
   out << "程序位置: " << paths.Line(Utf8(fs::path(exe).parent_path().wstring()))
@@ -299,7 +326,8 @@ std::string InfoText(const tm& now, const std::vector<std::string>& included,
   out << "CPU: " << CpuText() << "\n";
   MEMORYSTATUSEX mem = {sizeof(mem)};
   GlobalMemoryStatusEx(&mem);
-  out << "内存: " << (mem.ullTotalPhys + (512ull << 20)) / (1024ull << 20) << " GB\n";
+  out << "内存: " << (mem.ullTotalPhys + (512ull << 20)) / (1024ull << 20)
+      << " GB\n";
   std::vector<std::string> monitors;
   EnumDisplayMonitors(NULL, NULL, OnMonitor, (LPARAM)&monitors);
   out << "显示器数量: " << monitors.size() << "\n";
@@ -317,10 +345,11 @@ std::string InfoText(const tm& now, const std::vector<std::string>& included,
   // 插件（内置和导入的）：能不能用、开没开。
   for (const auto& p : nova_store::scan())
     out << "  插件 " << p.key() << " " << p.type << " " << p.version
-        << (p.usable() ? "" : " 不能用") << (nova_store::is_enabled(p) ? " 开" : " 关")
-        << "\n";
+        << (p.usable() ? "" : " 不能用")
+        << (nova_store::is_enabled(p) ? " 开" : " 关") << "\n";
   for (const auto& t : nova::kToggles)
-    out << "  选项 " << t.option << ": " << (nova::toggle(t) ? "开" : "关") << "\n";
+    out << "  选项 " << t.option << ": " << (nova::toggle(t) ? "开" : "关")
+        << "\n";
 
   out << "\n[注册表里 Nova 的设置]\n";
   DumpKey(out, HKEY_CURRENT_USER, L"Software\\Nova", 0, home);
@@ -340,8 +369,10 @@ std::string InfoText(const tm& now, const std::vector<std::string>& included,
   for (const auto& name : included)
     out << name << "\n";
   out << "\n[隐私]\n";
-  out << "没有带：用户词库、userdb、nova_picked.txt、nova_pairs.txt、设置文件夹里的任何文件、打过的字。\n";
-  out << "nova_ui.log 记的是候选窗口和 TSF 的状态（窗口句柄、错误码、用输入法的程序名），不含打的字。\n";
+  out << "没有带：用户词库、userdb、nova_picked.txt、nova_pairs."
+         "txt、设置文件夹里的任何文件、打过的字。\n";
+  out << "nova_ui.log 记的是候选窗口和 TSF "
+         "的状态（窗口句柄、错误码、用输入法的程序名），不含打的字。\n";
   out << "日志里删去的内容（行数）：\n";
   if (redactor.counts().empty())
     out << "  无\n";
@@ -381,7 +412,8 @@ std::string RedactText(const std::string& text, Redactor& redactor) {
   while (start <= text.size()) {
     size_t end = text.find('\n', start);
     const bool last = end == std::string::npos;
-    std::string line = text.substr(start, last ? std::string::npos : end - start);
+    std::string line =
+        text.substr(start, last ? std::string::npos : end - start);
     const bool cr = !line.empty() && line.back() == '\r';
     if (cr)
       line.pop_back();
@@ -452,8 +484,8 @@ Result Export(const fs::path& dir_in) {
     return result;
   }
   ZipWriter writer(out);
-  SetZipTime(writer, now.tm_year + 1900, now.tm_mon + 1, now.tm_mday, now.tm_hour,
-             now.tm_min, now.tm_sec);
+  SetZipTime(writer, now.tm_year + 1900, now.tm_mon + 1, now.tm_mday,
+             now.tm_hour, now.tm_min, now.tm_sec);
   writer.Add(folder + "info.txt", InfoText(now, included, redactor, home));
   for (const auto& [name, data] : files)
     writer.Add(folder + name, data);

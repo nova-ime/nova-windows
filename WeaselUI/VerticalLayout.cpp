@@ -135,7 +135,8 @@ void weasel::VerticalLayout::DoLayout() {
                                width - real_margin_x + offsetX, hlBot);
   }
 
-  /* Trim trailing spacing only when preedit or auxiliary text added it (d806ebe). */
+  /* Trim trailing spacing only when preedit or auxiliary text added it
+   * (d806ebe). */
   if (candidates_count == 0 &&
       ((!IsInlinePreedit() && !_context.preedit.str.empty()) ||
        !_context.aux.str.empty()))

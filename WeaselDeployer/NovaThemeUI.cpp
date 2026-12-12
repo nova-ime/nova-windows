@@ -107,8 +107,8 @@ std::vector<Entry> scan(bool with_user) {
   const fs::path user = nova_theme::user_dir();
   const std::string shared8 = nova_theme::utf8(shared);
   const std::string user8 = nova_theme::utf8(user);
-  NovaUIThemeList* list = nova_ui_theme_list(
-      shared8.c_str(), with_user ? user8.c_str() : nullptr);
+  NovaUIThemeList* list =
+      nova_ui_theme_list(shared8.c_str(), with_user ? user8.c_str() : nullptr);
   if (list) {
     int count = 0;
     const NovaUIThemeEntry* entries = nova_ui_theme_list_entries(list, &count);
@@ -118,9 +118,8 @@ std::vector<Entry> scan(bool with_user) {
       e.name = nova_theme::wide(entries[i].name);
       if (e.name.empty())
         e.name = e.id;
-      e.dark =
-          std::string(entries[i].appearance ? entries[i].appearance : "") !=
-          "light";
+      e.dark = std::string(entries[i].appearance ? entries[i].appearance
+                                                 : "") != "light";
       e.user = entries[i].user != 0;
       out.push_back(e);
     }
@@ -211,13 +210,15 @@ struct Sample {
 
   Sample() {
     const char* text =
-        "0\t0\t4\twomf\t\xe6\x88\x91\xe4\xbb\xac\n"                // 我们
-        "0c\t4\t8\tmktm\t\xe6\x98\x8e\xe5\xa4\xa9\n"               // 明天
-        "0u\t8\t10\tqu\t\xe5\x8e\xbb\n"                            // 去
-        "1\t10\t14\tgsyr\t\xe5\x85\xac\xe5\x9b\xad\n"              // 公园
-        "0f\t14\t18\tsjbu\t\xe6\x95\xa3\xe6\xad\xa5\x1f" "71\t"    // 散步 71
-        "\xe6\x95\xa3\xe5\xb8\x83\x1f" "20\t"                      // 散布 20
-        "\xe4\xb8\x89\xe6\xad\xa5\n";                              // 三步
+        "0\t0\t4\twomf\t\xe6\x88\x91\xe4\xbb\xac\n"    // 我们
+        "0c\t4\t8\tmktm\t\xe6\x98\x8e\xe5\xa4\xa9\n"   // 明天
+        "0u\t8\t10\tqu\t\xe5\x8e\xbb\n"                // 去
+        "1\t10\t14\tgsyr\t\xe5\x85\xac\xe5\x9b\xad\n"  // 公园
+        "0f\t14\t18\tsjbu\t\xe6\x95\xa3\xe6\xad\xa5\x1f"
+        "71\t"  // 散步 71
+        "\xe6\x95\xa3\xe5\xb8\x83\x1f"
+        "20\t"                         // 散布 20
+        "\xe4\xb8\x89\xe6\xad\xa5\n";  // 三步
     tree = nova_ui_tree_parse(text);
     int count = 0;
     tree_content.preedit = "";
@@ -227,9 +228,9 @@ struct Sample {
     tree_content.letters = "womfmktmqugsyrsjbu";
     tree_content.cursor = 18;
 
-    candidates[0] = {"1", "\xe4\xbd\xa0\xe5\xa5\xbd", ""};    // 你好
-    candidates[1] = {"2", "\xe6\x8b\x9f\xe5\xa5\xbd", ""};    // 拟好
-    candidates[2] = {"3", "\xe4\xbd\xa0", "n\xc7\x90"};       // 你 nǐ
+    candidates[0] = {"1", "\xe4\xbd\xa0\xe5\xa5\xbd", ""};  // 你好
+    candidates[1] = {"2", "\xe6\x8b\x9f\xe5\xa5\xbd", ""};  // 拟好
+    candidates[2] = {"3", "\xe4\xbd\xa0", "n\xc7\x90"};     // 你 nǐ
     list_content.preedit = "nihk";
     list_content.sel_location = -1;
     list_content.letters = "";
@@ -270,9 +271,9 @@ void paint_preview(HWND hwnd, Preview* p) {
   GetClientRect(hwnd, &rc);
   const D2D1_SIZE_U size = D2D1::SizeU(rc.right, rc.bottom);
   if (!p->rt && d2d()) {
-    d2d()->CreateHwndRenderTarget(
-        D2D1::RenderTargetProperties(),
-        D2D1::HwndRenderTargetProperties(hwnd, size), p->rt.GetAddressOf());
+    d2d()->CreateHwndRenderTarget(D2D1::RenderTargetProperties(),
+                                  D2D1::HwndRenderTargetProperties(hwnd, size),
+                                  p->rt.GetAddressOf());
   }
   if (p->rt) {
     p->rt->Resize(size);
@@ -282,10 +283,10 @@ void paint_preview(HWND hwnd, Preview* p) {
     style.theme = p->theme ? p->theme : nova_theme::wrap(nullptr);
     const double pad = 14;
     const double max_width = (std::max)(120.0, width - 2 * pad);
-    const bool ok_tree = p->tree.BuildContent(
-        dwrite(), &sample().tree_content, style, max_width, false);
-    const bool ok_list = p->list.BuildContent(
-        dwrite(), &sample().list_content, style, max_width, false);
+    const bool ok_tree = p->tree.BuildContent(dwrite(), &sample().tree_content,
+                                              style, max_width, false);
+    const bool ok_list = p->list.BuildContent(dwrite(), &sample().list_content,
+                                              style, max_width, false);
 
     p->rt->BeginDraw();
     p->rt->SetTransform(D2D1::Matrix3x2F::Identity());
@@ -294,14 +295,14 @@ void paint_preview(HWND hwnd, Preview* p) {
     p->rt->Clear(D2D1::ColorF(bg, bg, bg, 1));
     double y = pad;
     if (ok_tree) {
-      p->rt->SetTransform(D2D1::Matrix3x2F::Translation(
-          (float)(pad * scale), (float)(y * scale)));
+      p->rt->SetTransform(D2D1::Matrix3x2F::Translation((float)(pad * scale),
+                                                        (float)(y * scale)));
       p->tree.Paint(p->rt.Get(), scale, -1);
       y += p->tree.height() + 14;
     }
     if (ok_list) {
-      p->rt->SetTransform(D2D1::Matrix3x2F::Translation(
-          (float)(pad * scale), (float)(y * scale)));
+      p->rt->SetTransform(D2D1::Matrix3x2F::Translation((float)(pad * scale),
+                                                        (float)(y * scale)));
       p->list.Paint(p->rt.Get(), scale, -1);
     }
     p->rt->SetTransform(D2D1::Matrix3x2F::Identity());
@@ -359,8 +360,8 @@ struct Maker {
     HWND c = CreateWindowExW(ex, cls, text, WS_CHILD | WS_VISIBLE | style,
                              px(x), px(y), px(w), px(h), parent,
                              (HMENU)(INT_PTR)id, g_inst, NULL);
-    SendMessageW(c, WM_SETFONT,
-                 (WPARAM)(bold ? fonts->bold : fonts->normal), TRUE);
+    SendMessageW(c, WM_SETFONT, (WPARAM)(bold ? fonts->bold : fonts->normal),
+                 TRUE);
     return c;
   }
 };
@@ -574,9 +575,9 @@ void build_fields() {
            label_w, 20);
     switch (f.kind) {
       case NOVA_THEME_NUMBER: {
-        r.control = m.make(TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_NOTICKS |
-                                                     WS_TABSTOP,
-                           control_x, y, control_w - 52, 26, id);
+        r.control =
+            m.make(TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP,
+                   control_x, y, control_w - 52, 26, id);
         const double step = f.step > 0 ? f.step : 1;
         SendMessageW(r.control, TBM_SETRANGEMIN, FALSE, 0);
         SendMessageW(r.control, TBM_SETRANGEMAX, TRUE,
@@ -595,16 +596,16 @@ void build_fields() {
         break;
       }
       case NOVA_THEME_COLOR:
-        r.control = m.make(L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP,
-                           control_x, y, 44, 24, id);
-        r.value = m.make(L"STATIC", L"", SS_LEFT, control_x + 54, y + 3, 120,
-                         20);
+        r.control = m.make(L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP, control_x,
+                           y, 44, 24, id);
+        r.value =
+            m.make(L"STATIC", L"", SS_LEFT, control_x + 54, y + 3, 120, 20);
         break;
       default: {
         const bool font = r.key.rfind("font/", 0) == 0;
         r.control = m.make(WC_EDITW, L"", ES_AUTOHSCROLL | WS_TABSTOP,
-                           control_x, y, font ? control_w - 60 : control_w,
-                           24, id, false, WS_EX_CLIENTEDGE);
+                           control_x, y, font ? control_w - 60 : control_w, 24,
+                           id, false, WS_EX_CLIENTEDGE);
         if (font)
           r.pick = m.make(L"BUTTON", L"选…", BS_PUSHBUTTON | WS_TABSTOP,
                           control_x + control_w - 52, y, 52, 24, id + 1);
@@ -615,8 +616,8 @@ void build_fields() {
     const std::wstring note = nova_theme::wide(f.note);
     if (!note.empty()) {
       const int h = text_height(e.fonts, note, control_w);
-      HWND n = m.make(L"STATIC", note.c_str(), SS_LEFT | SS_NOPREFIX,
-                      control_x, y - 4, control_w, h);
+      HWND n = m.make(L"STATIC", note.c_str(), SS_LEFT | SS_NOPREFIX, control_x,
+                      y - 4, control_w, h);
       e.notes.insert(n);
       y += h + 2;
     }
@@ -655,8 +656,8 @@ void pick_font(FieldRow& r) {
   CHOOSEFONTW cf = {sizeof(cf)};
   cf.hwndOwner = e.hwnd;
   cf.lpLogFont = &lf;
-  cf.Flags = CF_SCREENFONTS | CF_NOSIZESEL | CF_NOSTYLESEL |
-             CF_NOVERTFONTS | (cur.empty() ? 0 : CF_INITTOLOGFONTSTRUCT);
+  cf.Flags = CF_SCREENFONTS | CF_NOSIZESEL | CF_NOSTYLESEL | CF_NOVERTFONTS |
+             (cur.empty() ? 0 : CF_INITTOLOGFONTSTRUCT);
   if (ChooseFontW(&cf))
     set_value(r, lf.lfFaceName);
 }
@@ -668,8 +669,8 @@ void draw_swatch(const DRAWITEMSTRUCT* d) {
   const COLORREF c = parse_color(get(g_editor->theme.get(), r->key.c_str()));
   RECT rc = d->rcItem;
   FillRect(d->hDC, &rc, GetSysColorBrush(COLOR_BTNFACE));
-  DrawEdge(d->hDC, &rc, (d->itemState & ODS_SELECTED) ? EDGE_SUNKEN : EDGE_RAISED,
-           BF_RECT);
+  DrawEdge(d->hDC, &rc,
+           (d->itemState & ODS_SELECTED) ? EDGE_SUNKEN : EDGE_RAISED, BF_RECT);
   InflateRect(&rc, -4, -4);
   HBRUSH b = CreateSolidBrush(c);
   FillRect(d->hDC, &rc, b);
@@ -692,14 +693,28 @@ LRESULT CALLBACK fields_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       GetScrollInfo(hwnd, SB_VERT, &si);
       int pos = e->scroll;
       switch (LOWORD(wp)) {
-        case SB_LINEUP: pos -= epx(30); break;
-        case SB_LINEDOWN: pos += epx(30); break;
-        case SB_PAGEUP: pos -= (int)si.nPage; break;
-        case SB_PAGEDOWN: pos += (int)si.nPage; break;
+        case SB_LINEUP:
+          pos -= epx(30);
+          break;
+        case SB_LINEDOWN:
+          pos += epx(30);
+          break;
+        case SB_PAGEUP:
+          pos -= (int)si.nPage;
+          break;
+        case SB_PAGEDOWN:
+          pos += (int)si.nPage;
+          break;
         case SB_THUMBTRACK:
-        case SB_THUMBPOSITION: pos = si.nTrackPos; break;
-        case SB_TOP: pos = 0; break;
-        case SB_BOTTOM: pos = e->content_height; break;
+        case SB_THUMBPOSITION:
+          pos = si.nTrackPos;
+          break;
+        case SB_TOP:
+          pos = 0;
+          break;
+        case SB_BOTTOM:
+          pos = e->content_height;
+          break;
       }
       scroll_to(pos);
       return 0;
@@ -743,8 +758,7 @@ LRESULT CALLBACK fields_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           pick_font(*r);
       } else if (r->field.kind == NOVA_THEME_COLOR && code == BN_CLICKED) {
         pick_color(*r);
-      } else if (r->field.kind == NOVA_THEME_CHOICE &&
-                 code == CBN_SELCHANGE) {
+      } else if (r->field.kind == NOVA_THEME_CHOICE && code == CBN_SELCHANGE) {
         const int sel = ComboBox_GetCurSel(r->control);
         if (sel >= 0 && sel < (int)r->choices.size())
           set_value(*r, r->choices[sel]);
@@ -901,23 +915,22 @@ void open_editor(HWND owner,
   AdjustWindowRectEx(&r, style, FALSE, WS_EX_DLGMODALFRAME);
   RECT o;
   GetWindowRect(owner, &o);
-  e.hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, kEditorClass, L"编辑主题",
-                           style, o.left + epx(30), o.top + epx(30),
-                           r.right - r.left, r.bottom - r.top, owner, NULL,
-                           g_inst, NULL);
+  e.hwnd =
+      CreateWindowExW(WS_EX_DLGMODALFRAME, kEditorClass, L"编辑主题", style,
+                      o.left + epx(30), o.top + epx(30), r.right - r.left,
+                      r.bottom - r.top, owner, NULL, g_inst, NULL);
   if (!e.hwnd) {
     delete g_editor;
     g_editor = nullptr;
     return;
   }
-  e.fields = CreateWindowExW(0, kFieldsClass, L"",
-                             WS_CHILD | WS_VISIBLE | WS_VSCROLL |
-                                 WS_CLIPCHILDREN | WS_TABSTOP,
-                             0, 0, epx(440), epx(640), e.hwnd, NULL, g_inst,
-                             NULL);
-  SetWindowLongPtrW(e.fields, GWL_EXSTYLE,
-                    GetWindowLongPtrW(e.fields, GWL_EXSTYLE) |
-                        WS_EX_CONTROLPARENT);
+  e.fields = CreateWindowExW(
+      0, kFieldsClass, L"",
+      WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_CLIPCHILDREN | WS_TABSTOP, 0, 0,
+      epx(440), epx(640), e.hwnd, NULL, g_inst, NULL);
+  SetWindowLongPtrW(
+      e.fields, GWL_EXSTYLE,
+      GetWindowLongPtrW(e.fields, GWL_EXSTYLE) | WS_EX_CONTROLPARENT);
   Maker m{e.hwnd, &e.fonts};
   m.make(L"STATIC", L"预览", SS_LEFT, 456, 12, 200, 22, 0, true);
   e.preview = CreateWindowExW(0, kPreviewClass, L"", WS_CHILD | WS_VISIBLE, 0,
@@ -925,8 +938,8 @@ void open_editor(HWND owner,
   e.problems = m.make(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, 0, 0, 10, 10);
   const std::wstring where =
       L"存在设置文件夹的 nova_themes\\" + e.id + L".yaml。";
-  e.path = m.make(L"STATIC", where.c_str(), SS_LEFT | SS_NOPREFIX, 0, 0, 10,
-                  10);
+  e.path =
+      m.make(L"STATIC", where.c_str(), SS_LEFT | SS_NOPREFIX, 0, 0, 10, 10);
   m.make(L"BUTTON", L"取消", BS_PUSHBUTTON | WS_TABSTOP, 0, 0, 10, 10,
          IDC_CANCEL);
   m.make(L"BUTTON", L"存储并使用", BS_DEFPUSHBUTTON | WS_TABSTOP, 0, 0, 10, 10,
@@ -1003,8 +1016,8 @@ void refresh_page() {
   const std::wstring sel = nova_theme::selection();
   const std::wstring cur_light = nova_theme::light_id();
   const std::wstring cur_dark = nova_theme::dark_id();
-  nova_theme::set_selection_path(sel == nova_theme::kAuto ? L""
-                                                          : plugin_path_of(sel));
+  nova_theme::set_selection_path(
+      sel == nova_theme::kAuto ? L"" : plugin_path_of(sel));
   nova_theme::set_light_path(plugin_path_of(cur_light));
   nova_theme::set_dark_path(plugin_path_of(cur_dark));
   ComboBox_ResetContent(p.theme);
@@ -1055,10 +1068,11 @@ void remove_current() {
   if (!e || !e->user)
     return;
   const Entry entry = *e;
-  const std::wstring title = entry.overrides_builtin
-                                 ? L"把「" + entry.name + L"」恢复成自带的样子？"
-                                 : L"删除主题「" + entry.name + L"」？";
-  const std::wstring body = title + L"\r\n\r\n会删掉设置文件夹里的 nova_themes\\" +
+  const std::wstring title =
+      entry.overrides_builtin ? L"把「" + entry.name + L"」恢复成自带的样子？"
+                              : L"删除主题「" + entry.name + L"」？";
+  const std::wstring body = title +
+                            L"\r\n\r\n会删掉设置文件夹里的 nova_themes\\" +
                             entry.id + L".yaml。";
   if (MessageBoxW(g_page.parent, body.c_str(), L"Nova 星语",
                   MB_OKCANCEL | MB_ICONQUESTION) != IDOK)
@@ -1081,7 +1095,8 @@ void import_theme() {
   wchar_t file[MAX_PATH] = {0};
   OPENFILENAMEW of = {sizeof(of)};
   of.hwndOwner = g_page.parent;
-  of.lpstrFilter = L"Nova 星语主题 (*.yaml;*.yml)\0*.yaml;*.yml\0所有文件\0*.*\0";
+  of.lpstrFilter =
+      L"Nova 星语主题 (*.yaml;*.yml)\0*.yaml;*.yml\0所有文件\0*.*\0";
   of.lpstrFile = file;
   of.nMaxFile = MAX_PATH;
   of.lpstrTitle = L"选一个 Nova 星语的主题文件（.yaml）";
@@ -1089,9 +1104,8 @@ void import_theme() {
   if (!GetOpenFileNameW(&of))
     return;
   const fs::path src(file);
-  nova_theme::ThemePtr theme(
-      nova_ui_theme_load(nova_theme::utf8(src).c_str()),
-      nova_theme::ThemeDeleter());
+  nova_theme::ThemePtr theme(nova_ui_theme_load(nova_theme::utf8(src).c_str()),
+                             nova_theme::ThemeDeleter());
   if (!theme) {
     message(L"读不了 " + src.filename().wstring() + L"。");
     return;
@@ -1190,23 +1204,23 @@ void BuildPage(HWND parent,
   };
 
   keep(m.make(L"STATIC", L"主题", SS_LEFT, x, y + 4, 60, 20));
-  p.theme = keep(m.make(WC_COMBOBOXW, L"",
-                        CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, x + 64, y,
-                        220, 300, IDC_THEME));
+  p.theme =
+      keep(m.make(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+                  x + 64, y, 220, 300, IDC_THEME));
   y += 34;
   p.light_label = keep(m.make(L"STATIC", L"浅色时", SS_LEFT, x, y + 4, 60, 20));
-  p.light = keep(m.make(WC_COMBOBOXW, L"",
-                        CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, x + 64, y,
-                        150, 300, IDC_LIGHT));
+  p.light =
+      keep(m.make(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+                  x + 64, y, 150, 300, IDC_LIGHT));
   p.dark_label =
       keep(m.make(L"STATIC", L"深色时", SS_LEFT, x + 230, y + 4, 60, 20));
-  p.dark = keep(m.make(WC_COMBOBOXW, L"",
-                       CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, x + 294, y,
-                       150, 300, IDC_DARK));
+  p.dark =
+      keep(m.make(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+                  x + 294, y, 150, 300, IDC_DARK));
   y += 36;
-  p.preview = keep(CreateWindowExW(
-      0, kPreviewClass, L"", WS_CHILD | WS_VISIBLE, m.px(x), m.px(y),
-      m.px(w), m.px(196), parent, NULL, g_inst, NULL));
+  p.preview = keep(CreateWindowExW(0, kPreviewClass, L"", WS_CHILD | WS_VISIBLE,
+                                   m.px(x), m.px(y), m.px(w), m.px(196), parent,
+                                   NULL, g_inst, NULL));
   y += 204;
   keep(m.make(L"BUTTON", L"编辑…", BS_PUSHBUTTON | WS_TABSTOP, x, y, 70, 28,
               IDC_EDIT));
@@ -1221,16 +1235,17 @@ void BuildPage(HWND parent,
   y += 34;
   p.message = keep(m.make(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, x, y, w, 20));
   y += 22;
-  HWND about = keep(m.make(L"STATIC",
-                           L"主题包括颜色、字体、字号和形状。主题文件在设置文件夹的 "
-                           L"nova_themes 里，也可以直接用编辑器改。",
-                           SS_LEFT, x, y, w, 36));
+  HWND about =
+      keep(m.make(L"STATIC",
+                  L"主题包括颜色、字体、字号和形状。主题文件在设置文件夹的 "
+                  L"nova_themes 里，也可以直接用编辑器改。",
+                  SS_LEFT, x, y, w, 36));
   if (hints)
     hints->push_back(about);
 
   if (!g_parent_proc)
-    g_parent_proc = (WNDPROC)SetWindowLongPtrW(parent, GWLP_WNDPROC,
-                                                (LONG_PTR)parent_hook);
+    g_parent_proc =
+        (WNDPROC)SetWindowLongPtrW(parent, GWLP_WNDPROC, (LONG_PTR)parent_hook);
   refresh_page();
 }
 
@@ -1305,11 +1320,10 @@ bool PreTranslate(MSG* msg) {
     HWND under = WindowFromPoint(pt);
     if (under == g_editor->fields || IsChild(g_editor->fields, under)) {
       HWND focus = GetFocus();
-      const bool dropped = focus && SendMessageW(focus, CB_GETDROPPEDSTATE,
-                                                 0, 0);
+      const bool dropped =
+          focus && SendMessageW(focus, CB_GETDROPPEDSTATE, 0, 0);
       if (!dropped) {
-        SendMessageW(g_editor->fields, WM_MOUSEWHEEL, msg->wParam,
-                     msg->lParam);
+        SendMessageW(g_editor->fields, WM_MOUSEWHEEL, msg->wParam, msg->lParam);
         return true;
       }
     }

@@ -130,7 +130,8 @@ int wmain(int argc, wchar_t* argv[]) {
     return r.ok ? 0 : 1;
   }
 
-  // Nova：1.0.5.4 以前的辅助码设置换成插件 id，正在用的方案记成开（只读写注册表，各做一次）。
+  // Nova：1.0.5.4 以前的辅助码设置换成插件
+  // id，正在用的方案记成开（只读写注册表，各做一次）。
   nova::migrate_plugins();
 
   // Nova：插件中心已拆分为独立进程 NovaPlugins.exe；保留旧命令行参数兼容转发。
@@ -151,10 +152,12 @@ int wmain(int argc, wchar_t* argv[]) {
     if (argc >= 3 && argv[2][0]) {
       std::string raw;
       if (nova_plugins::read_file(std::filesystem::path(argv[2]), &raw)) {
-        int n = MultiByteToWideChar(CP_UTF8, 0, raw.c_str(), (int)raw.size(), nullptr, 0);
+        int n = MultiByteToWideChar(CP_UTF8, 0, raw.c_str(), (int)raw.size(),
+                                    nullptr, 0);
         if (n > 0) {
           initial.resize(n);
-          MultiByteToWideChar(CP_UTF8, 0, raw.c_str(), (int)raw.size(), initial.data(), n);
+          MultiByteToWideChar(CP_UTF8, 0, raw.c_str(), (int)raw.size(),
+                              initial.data(), n);
         }
       }
       std::error_code ec;
