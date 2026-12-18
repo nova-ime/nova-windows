@@ -6,6 +6,7 @@
 #include <NovaDiagLog.h>
 #include <NovaDpiCompat.h>
 #include <NovaTheme.h>
+#include <NovaThemeChange.h>
 #include <WeaselIPC.h>
 #include <algorithm>
 #include <cmath>
@@ -33,16 +34,35 @@ constexpr UINT WM_WEASEL_MARSHAL = WM_APP + 2;
 
 class ThreadDpiAwarenessScope {
  public:
-  ThreadDpiAwarenessScope() {
+  static DPI_AWARENESS_CONTEXT Current() {
+    using GetContext = DPI_AWARENESS_CONTEXT(WINAPI*)();
+    static const auto get = reinterpret_cast<GetContext>(GetProcAddress(
+        GetModuleHandleW(L"user32.dll"), "GetThreadDpiAwarenessContext"));
+    return get ? get() : nullptr;
+  }
+
+  static bool UsesPhysicalPixels(DPI_AWARENESS_CONTEXT context) {
+    using GetAwareness = DPI_AWARENESS(WINAPI*)(DPI_AWARENESS_CONTEXT);
+    static const auto get = reinterpret_cast<GetAwareness>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"),
+                       "GetAwarenessFromDpiAwarenessContext"));
+    return context && get && get(context) == DPI_AWARENESS_PER_MONITOR_AWARE;
+  }
+
+  explicit ThreadDpiAwarenessScope(
+      DPI_AWARENESS_CONTEXT context =
+          DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) {
+    if (!context)
+      return;
     using SetThreadDpiAwarenessContextFunc =
         DPI_AWARENESS_CONTEXT(WINAPI*)(DPI_AWARENESS_CONTEXT);
-    const auto pSetThreadDpiAwarenessContext =
+    static const auto pSetThreadDpiAwarenessContext =
         reinterpret_cast<SetThreadDpiAwarenessContextFunc>(GetProcAddress(
             GetModuleHandleW(L"user32.dll"), "SetThreadDpiAwarenessContext"));
     if (pSetThreadDpiAwarenessContext) {
-      old_context_ = pSetThreadDpiAwarenessContext(
-          DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-      setter_ = pSetThreadDpiAwarenessContext;
+      old_context_ = pSetThreadDpiAwarenessContext(context);
+      if (old_context_)
+        setter_ = pSetThreadDpiAwarenessContext;
     }
   }
 
@@ -131,7 +151,33 @@ HWND WeaselPanel::hwnd() const {
   return m_hWnd;
 }
 
+void WeaselPanel::_EndSkinGap() {
+  if (m_skinDeadline) {
+    ::KillTimer(m_hWnd, SKIN_GAP_TIMER);
+    m_skinDeadline = 0;
+  }
+}
+
+void WeaselPanel::_UpdateSkinGap() {
+  // Start once per gap, independently of engine idle notifications. A
+  // queued WM_TIMER may belong to an earlier gap, so check its deadline.
+  if (!m_nova.WaitingForContent()) {
+    _EndSkinGap();
+  } else if (!m_skinDeadline) {
+    constexpr UINT grace = 750;
+    m_skinDeadline = GetTickCount64() + grace;
+    if (!::SetTimer(m_hWnd, SKIN_GAP_TIMER, grace, nullptr)) {
+      m_skinDeadline = 0;
+      m_nova.Reset();
+    }
+  } else if (GetTickCount64() >= m_skinDeadline) {
+    _EndSkinGap();
+    m_nova.Reset();
+  }
+}
+
 void WeaselPanel::_ClearTimers() {
+  _EndSkinGap();
   if (!m_hWnd)
     return;
   if (m_clickTimer) {
@@ -326,9 +372,18 @@ void WeaselPanel::ShowWindow(int nCmdShow) {
     ::PostMessage(m_hWnd, WM_WEASEL_MARSHAL, 0, 0);
     return;
   }
-  if (nCmdShow == SW_HIDE && m_idleTimer && m_hWnd) {
-    ::KillTimer(m_hWnd, IDLE_TIMER);
-    m_idleTimer = 0;
+  if (nCmdShow == SW_HIDE) {
+    m_nova_pressed = -1;
+    if (!m_status.composing && m_nova_active) {
+      // A server panel hides between words. Discard the previous input
+      // immediately and allow the next word the same bounded reuse window.
+      m_nova.ResetLayout();
+      _UpdateSkinGap();
+    }
+    if (m_idleTimer && m_hWnd) {
+      ::KillTimer(m_hWnd, IDLE_TIMER);
+      m_idleTimer = 0;
+    }
   }
   if (!m_gdi_fallback && m_pD2D && nCmdShow != SW_HIDE) {
     if (!m_pD2D->IsReady()) {
@@ -343,6 +398,9 @@ void WeaselPanel::ShowWindow(int nCmdShow) {
   }
   ::ShowWindow(m_hWnd, nCmdShow);
   if (nCmdShow != SW_HIDE) {
+    // A completed job may have been ignored while this panel was hidden.
+    if (m_nova_active && m_nova.SkinReady())
+      ::PostMessageW(m_hWnd, NovaRenderer::kSkinReady, 0, 0);
     // 诊断：正常情况每个进程只记一行；窗口没显示出来或交换链没建成时会再记。
     nova_diag::LogIfChanged(
         "panel.Show",
@@ -577,6 +635,10 @@ void WeaselPanel::_UpdateHideCandidates() {
 }
 
 void WeaselPanel::Refresh() {
+  _Refresh(false);
+}
+
+void WeaselPanel::_Refresh(bool skin_ready) {
   if (!m_hWnd || IsLoaderLockHeld())
     return;
   if (_NeedsUiMarshal()) {
@@ -609,6 +671,7 @@ void WeaselPanel::Refresh() {
                 : DXGI_ERROR_DEVICE_REMOVED;
   if (hr != S_OK) {
     DEBUG << "Device removed detected: " << HRESULTToString(hr);
+    m_nova.DisableSkin();
     DeviceResources::Get().Reset();
     if (m_pD2D->swapChain)  // only reinit window resources if attached
       m_pD2D->InitDirect2D();
@@ -619,15 +682,27 @@ void WeaselPanel::Refresh() {
     _UpdateIdleTimer();
     return;
   }
+  // Expire even if a busy message queue delayed WM_TIMER.
+  if (m_skinDeadline)
+    _UpdateSkinGap();
   if (_NovaWanted()) {
-    _RefreshNova();
-    _UpdateIdleTimer();
+    _RefreshNova(skin_ready);
+    _UpdateSkinGap();
+    // Loading artwork is not user activity. Keep the current idle deadline.
+    if (!skin_ready)
+      _UpdateIdleTimer();
     return;
   }
   m_nova_active = false;
+  _ClearNovaInputMask();
   m_nova_anchored = false;
   m_nova_hover = m_nova_pressed = -1;
-  m_nova.Reset();
+  if (!m_preview_mode && m_ctx.nova.on && m_status.composing &&
+      m_ctx.aux.empty())
+    m_nova.ClearContent(_NovaStyle());
+  else
+    m_nova.Reset();
+  _UpdateSkinGap();
   _CreateLayout();
   m_layout->DoLayout();
   bool resized = false;
@@ -665,11 +740,78 @@ NovaRenderer::Style WeaselPanel::_NovaStyle() const {
               m_style.layout_type == UIStyle::LAYOUT_HORIZONTAL_FULLSCREEN;
   st.show_share = false;
   st.inline_preedit = m_style.inline_preedit;
-  st.theme = nova_theme::current();
+  st.theme = nova_theme::current(&st.theme_path);
+  st.skin_window = m_hWnd;
   return st;
 }
 
-void WeaselPanel::_RefreshNova() {
+// HTTRANSPARENT alone cannot route clicks to another thread. Keep the DComp
+// visual, but give Windows a layered hit surface with zero alpha outside the
+// original panel. The minimum nonzero alpha makes all native pixels hittable.
+bool WeaselPanel::_SetNovaInputMask(const CSize& size, const RECT& content) {
+  if (size.cx <= 0 || size.cy <= 0 || size.cx > 4194304 / size.cy ||
+      content.left < 0 || content.top < 0 || content.right > size.cx ||
+      content.bottom > size.cy || IsRectEmpty(&content))
+    return false;
+  if (m_nova_mask_size.cx == size.cx && m_nova_mask_size.cy == size.cy &&
+      EqualRect(&m_nova_mask_content, &content))
+    return true;
+
+  HDC dc = CreateCompatibleDC(nullptr);
+  if (!dc)
+    return false;
+  BITMAPINFO info{};
+  info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  info.bmiHeader.biWidth = size.cx;
+  info.bmiHeader.biHeight = -size.cy;
+  info.bmiHeader.biPlanes = 1;
+  info.bmiHeader.biBitCount = 32;
+  void* bits = nullptr;
+  HBITMAP mask = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+  HGDIOBJ old = mask ? SelectObject(dc, mask) : nullptr;
+  bool ok = false;
+  if (old) {
+    auto pixels = static_cast<DWORD*>(bits);
+    std::fill_n(pixels, size.cx * size.cy, 0u);
+    for (int y = content.top; y < content.bottom; ++y)
+      std::fill_n(pixels + y * size.cx + content.left,
+                  content.right - content.left, 0x01000000u);
+    const auto ex = GetWindowLongPtr(m_hWnd, GWL_EXSTYLE);
+    if ((ex & WS_EX_LAYERED) ||
+        SetWindowLongPtr(m_hWnd, GWL_EXSTYLE, ex | WS_EX_LAYERED)) {
+      POINT origin{};
+      SIZE extent = size;
+      BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+      ok = !!UpdateLayeredWindow(m_hWnd, nullptr, nullptr, &extent, dc, &origin,
+                                 0, &blend, ULW_ALPHA);
+      m_nova_mask_size = size;
+      m_nova_mask_content = content;
+    }
+    SelectObject(dc, old);
+  }
+  DeleteDC(dc);
+  if (mask)
+    DeleteObject(mask);
+  return ok;
+}
+
+void WeaselPanel::_ClearNovaInputMask() {
+  if (!m_nova_mask_size.cx)
+    return;
+  const auto ex = GetWindowLongPtr(m_hWnd, GWL_EXSTYLE);
+  SetWindowLongPtr(m_hWnd, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
+  m_nova_mask_size = {};
+}
+
+void WeaselPanel::_RefreshNova(bool skin_ready) {
+  // A TSF host can supply virtualized caret coordinates, whereas a posted
+  // message runs in the popup's per-monitor context. Keep the anchor's units
+  // for the entire composition, including redraws and recovery messages.
+  const auto caller = ThreadDpiAwarenessScope::Current();
+  if (!m_nova_anchored && !skin_ready)
+    m_nova_anchor_dpi = caller;
+  ThreadDpiAwarenessScope dpi(caller == m_nova_anchor_dpi ? nullptr
+                                                          : m_nova_anchor_dpi);
   RECT work{0, 0, 1920, 1080};
   if (HMONITOR mon = MonitorFromRect(&m_inputPos, MONITOR_DEFAULTTONEAREST)) {
     // 多显示器混合 DPI（如主屏 100% + 副屏 200%）：先按目标屏幕有效 DPI
@@ -709,42 +851,57 @@ void WeaselPanel::_RefreshNova() {
     m_nova_anchored = have_pos;
   }
   m_nova_active = true;
-  m_nova_hover = -1;
+  if (!skin_ready)
+    m_nova_hover = -1;
   m_nova_pressed = -1;
   IDWriteFactory* dwrite = m_pD2D->m_pWriteFactory.Get();
   const bool shown =
       m_nova.Build(dwrite, m_ctx, style, m_nova_max_width, m_nova_upward);
+  // Anchor the original content first. Only decorative margins can be
+  // clipped at the work area, even when the tree opens above the caret.
   CSize size(1, 1);
   if (shown) {
-    size.cx = (std::max<int>)(1, (int)std::ceil(m_nova.width() * scale));
-    size.cy = (std::max<int>)(1, (int)std::ceil(m_nova.height() * scale));
+    size.cx =
+        (std::max<int>)(1, (int)std::ceil(m_nova.content_width() * scale));
+    size.cy =
+        (std::max<int>)(1, (int)std::ceil(m_nova.content_height() * scale));
+  }
+  int x = m_nova_left;
+  int y = m_nova_upward ? m_inputPos.top - 2 - size.cy : m_inputPos.bottom - 4;
+  if (y + size.cy > work.bottom)
+    y = work.bottom - size.cy;
+  if (y < work.top)
+    y = work.top;
+  bool expanded = false;
+  if (m_nova.has_skin() &&
+      ThreadDpiAwarenessScope::UsesPhysicalPixels(m_nova_anchor_dpi)) {
+    m_nova.FitMargins((x - work.left) / scale, (y - work.top) / scale,
+                      (work.right - x - size.cx) / scale,
+                      (work.bottom - y - size.cy) / scale, scale);
+    const int dx = int(std::round(m_nova.content_left() * scale));
+    const int dy = int(std::round(m_nova.content_top() * scale));
+    const CSize outer(int(std::ceil(m_nova.width() * scale)),
+                      int(std::ceil(m_nova.height() * scale)));
+    if (outer != size &&
+        _SetNovaInputMask(outer, {dx, dy, dx + size.cx, dy + size.cy})) {
+      expanded = true;
+      x -= dx;
+      y -= dy;
+      size = outer;
+    }
+  }
+  if (!expanded) {
+    // Virtualized coordinates or a failed hit surface must never leave an
+    // enlarged input rectangle over the editor.
+    _ClearNovaInputMask();
+    if (m_nova.has_skin())
+      m_nova.FitMargins(0, 0, 0, 0);
   }
   if (!_ResizeWindowTo(size))
     return;
-  _NovaReposition();
-  RedrawWindow();
-}
-
-void WeaselPanel::_NovaReposition() {
-  if (!m_hWnd)
-    return;
-  RECT work{0, 0, 1920, 1080};
-  if (HMONITOR mon = MonitorFromRect(&m_inputPos, MONITOR_DEFAULTTONEAREST)) {
-    MONITORINFO info;
-    info.cbSize = sizeof(MONITORINFO);
-    if (GetMonitorInfo(mon, &info))
-      work = info.rcWork;
-  }
-  CRect rcWindow;
-  GetWindowRect(m_hWnd, &rcWindow);
-  int y = m_nova_upward ? m_inputPos.top - 2 - rcWindow.Height()
-                        : m_inputPos.bottom - 4;
-  if (y + rcWindow.Height() > work.bottom)
-    y = work.bottom - rcWindow.Height();
-  if (y < work.top)
-    y = work.top;
-  SetWindowPos(m_hWnd, HWND_TOPMOST, m_nova_left, y, 0, 0,
+  SetWindowPos(m_hWnd, HWND_TOPMOST, x, y, 0, 0,
                SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW);
+  RedrawWindow();
 }
 
 void WeaselPanel::_NovaPerform(int hit_index) {
@@ -891,7 +1048,10 @@ void WeaselPanel::_UpdateOffsetY(CRect& arc, CRect& prc) {
 }
 
 bool WeaselPanel::_EnterGdiFallback() {
+  _ClearNovaInputMask();
   m_gdi_fallback = true;
+  _EndSkinGap();
+  m_nova.Reset();
   m_nova_active = false;
   m_nova_anchored = false;
   nova_diag::LogIfChanged(
@@ -1165,20 +1325,32 @@ void WeaselPanel::DoPaint() {
     if (!m_pD2D->IsReady())
       return;
   }
+  auto disable_skin = [this] {
+    if (!m_nova.has_skin())
+      return;
+    // Release the component's target bitmaps before device recovery and
+    // remove decorative margins during the next refresh.
+    m_nova.DisableSkin();
+    if (!m_refreshPending)
+      m_refreshPending = !!PostMessage(m_hWnd, WM_WEASEL_REFRESH, 0, 0);
+  };
   auto hr = m_pD2D->direct3dDevice
                 ? m_pD2D->direct3dDevice->GetDeviceRemovedReason()
                 : DXGI_ERROR_DEVICE_REMOVED;
   if (FAILED(hr)) {
     DEBUG << HRESULTToString(hr);
+    disable_skin();
     DeviceResources::Get().Reset();
     m_pD2D->InitDirect2D();
     if (!m_pD2D->IsReady())
       return;
   }
+  bool skin_ok = true;
   m_pD2D->dc->BeginDraw();
   m_pD2D->dc->Clear(D2D1::ColorF({0.0f, 0.0f, 0.0f, 0.0f}));
   if (m_nova_active) {
-    m_nova.Paint(m_pD2D->dc.Get(), m_pD2D->m_dpiScaleLayout, m_nova_hover);
+    skin_ok =
+        m_nova.Paint(m_pD2D->dc.Get(), m_pD2D->m_dpiScaleLayout, m_nova_hover);
   } else if (!hide_candidates) {
     const bool should_draw_background =
         ((!m_ctx.empty() && !m_style.inline_preedit) ||
@@ -1233,6 +1405,8 @@ void WeaselPanel::DoPaint() {
   }
 
   auto hrEnd = m_pD2D->dc->EndDraw();
+  if (!skin_ok || FAILED(hrEnd))
+    disable_skin();
   if (FAILED(hrEnd)) {
     DEBUG << "EndDraw failed: " << HRESULTToString(hrEnd);
     DeviceResources::Get().Reset();
@@ -1249,6 +1423,7 @@ void WeaselPanel::DoPaint() {
   HRESULT hrPresent = m_pD2D->swapChain->Present(0, 0);
   if (FAILED(hrPresent)) {
     DEBUG << "Present failed: " << HRESULTToString(hrPresent);
+    disable_skin();
     DeviceResources::Get().Reset();
     m_pD2D->InitDirect2D();
     if (m_pD2D->IsReady() && m_paintRecoveryCount < 1) {
@@ -1687,6 +1862,7 @@ void WeaselPanel::_CaptureRect(CRect& rect) {
 }
 
 void WeaselPanel::OnDestroy() {
+  m_nova_mask_size = {};
   // ensure timers are cleared and then reset state
   _ClearTimers();
   if (GetCapture() == m_hWnd)
@@ -1841,6 +2017,13 @@ LRESULT WeaselPanel::OnLeftClickUp(UINT uMsg, WPARAM wParam, LPARAM lParam) {
                              GET_Y_LPARAM(lParam) / scale);
     int pressed = m_nova_pressed;
     m_nova_pressed = -1;
+    // Keep both ends of the click on the same layout. The selection callback
+    // can destroy this window, so schedule any deferred refresh before it.
+    if (pressed >= 0 && m_theme_refresh_pending) {
+      m_theme_refresh_pending = false;
+      ::PostMessageW(m_hWnd, nova_theme::kThemeChanged, 0, 0);
+    } else if (pressed >= 0 && m_nova.SkinReady())
+      ::PostMessageW(m_hWnd, NovaRenderer::kSkinReady, 0, 0);
     if (idx >= 0 && idx == pressed)
       _NovaPerform(idx);
     return 0;
@@ -2010,6 +2193,37 @@ LRESULT WeaselPanel::MsgHandler(HWND hwnd,
                                 WPARAM wParam,
                                 LPARAM lParam) {
   switch (uMsg) {
+    case WM_NCHITTEST:
+      if (m_nova_active && m_nova.has_skin() && m_pD2D) {
+        POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+        const double scale = m_pD2D->m_dpiScaleLayout;
+        if (scale > 0 && ScreenToClient(hwnd, &pt)) {
+          const double x = pt.x / scale - m_nova.content_left();
+          const double y = pt.y / scale - m_nova.content_top();
+          if (x < 0 || y < 0 || x >= m_nova.content_width() ||
+              y >= m_nova.content_height())
+            return HTTRANSPARENT;
+        }
+      }
+      break;
+    case nova_theme::kThemeChanged:
+      if (m_skinDeadline) {
+        _EndSkinGap();
+        m_nova.Reset();
+      }
+      nova_theme::refresh_requested = true;
+      m_theme_refresh_pending = m_nova_pressed >= 0;
+      if (!m_theme_refresh_pending && m_nova_active &&
+          ::IsWindowVisible(hwnd) && _NovaWanted())
+        _Refresh(true);
+      return 0;
+    case NovaRenderer::kSkinReady:
+      // An old notification can only wake the current view. Never show a
+      // hidden panel or disturb a hit between button down and button up.
+      if (m_nova_active && m_nova_pressed < 0 && m_nova.SkinReady() &&
+          ::IsWindowVisible(hwnd) && _NovaWanted())
+        _Refresh(true);
+      return 0;
     case WM_WEASEL_REFRESH:
       m_refreshPending = false;
       Refresh();
@@ -2076,6 +2290,10 @@ LRESULT WeaselPanel::MsgHandler(HWND hwnd,
         m_autoHideTimer = 0;
         // hide the panel on auto-hide
         ShowWindow(SW_HIDE);
+        return 0;
+      } else if (wParam == SKIN_GAP_TIMER) {
+        if (m_skinDeadline)
+          _UpdateSkinGap();
         return 0;
       } else if (wParam == IDLE_TIMER) {
         ::KillTimer(m_hWnd, IDLE_TIMER);

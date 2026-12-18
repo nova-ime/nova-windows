@@ -20,7 +20,7 @@ if not defined VI_VERSION set "VI_VERSION=%VERSION%.0"
 call :find_nsis || goto fail
 
 echo [pack] == check binaries and data
-for %%f in (weasel.dll weaselx64.dll NovaServer.exe WeaselDeployer.exe NovaPlugins.exe WeaselSetup.exe WeaselLanguageProfile.ps1 start_service.bat stop_service.bat rime.dll rime_deployer.exe ggml.dll ggml-base.dll LICENSE.txt nova.nsi) do (
+for %%f in (weasel.dll weaselx64.dll NovaServer.exe WeaselDeployer.exe NovaPlugins.exe NovaSkinRenderer.dll WeaselSetup.exe WeaselLanguageProfile.ps1 start_service.bat stop_service.bat rime.dll rime_deployer.exe ggml.dll ggml-base.dll LICENSE.txt nova.nsi) do (
   if not exist "%OUT%\%%f" (
     echo [pack] missing %OUT%\%%f
     goto fail
@@ -57,7 +57,7 @@ if "%NOVA_SIGN%"=="0" (
 
 if "%SIGN_ENABLED%"=="1" (
   echo [pack] == sign binaries
-  for %%f in (weasel.dll weaselx64.dll rime.dll ggml.dll ggml-base.dll NovaServer.exe WeaselDeployer.exe NovaPlugins.exe WeaselSetup.exe rime_deployer.exe) do (
+  for %%f in (weasel.dll weaselx64.dll rime.dll ggml.dll ggml-base.dll NovaServer.exe WeaselDeployer.exe NovaPlugins.exe NovaSkinRenderer.dll WeaselSetup.exe rime_deployer.exe) do (
     call "%SIGN_BAT%" "%OUT%\%%f" || goto fail
   )
   for %%f in ("%OUT%\ggml-cpu-*.dll") do (

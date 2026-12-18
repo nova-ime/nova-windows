@@ -1481,6 +1481,21 @@ void build() {
   std::vector<HWND> theme_hints;
   nova_theme_ui::BuildPage(g->hwnd, fonts, x, top, wd,
                            &g->pages[kAppearancePage], &theme_hints);
+  // Include the separately constructed theme controls in WM_DPICHANGED.
+  for (HWND c : g->pages[kAppearancePage]) {
+    RECT rect{};
+    GetWindowRect(c, &rect);
+    MapWindowPoints(nullptr, g->hwnd, reinterpret_cast<POINT*>(&rect), 2);
+    auto dip = [](int value) { return MulDiv(value, 96, g->dpi); };
+    wchar_t cls[32]{};
+    GetClassNameW(c, cls, 32);
+    const bool combo = _wcsicmp(cls, WC_COMBOBOXW) == 0;
+    g->ctrl_rects[c] = {dip(rect.left), dip(rect.top),
+                        dip(rect.right - rect.left),
+                        combo ? 300 : dip(rect.bottom - rect.top)};
+    if ((HFONT)SendMessageW(c, WM_GETFONT, 0, 0) == fonts.bold)
+      g->bold_ctrls.insert(c);
+  }
   for (HWND h : theme_hints)
     mute(h);
 

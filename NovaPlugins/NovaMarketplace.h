@@ -179,6 +179,20 @@ struct InstallOutcome {
 InstallOutcome DownloadAndInstall(const MarketEntry& entry,
                                   const std::string& succeeded_base,
                                   const ProgressCallback& on_progress = nullptr);
+
+struct ThemePreview {
+  std::string id;
+  std::string sha256;
+  std::string readme;
+  std::string png;
+  std::wstring error;
+};
+
+// 索引不含图片。用户点「下载预览」后仅从校验过的包中读取，不安装。
+ThemePreview DownloadThemePreview(
+    const MarketEntry& entry,
+    const std::string& succeeded_base,
+    const ProgressCallback& on_progress = nullptr);
 #endif
 
 }  // namespace nova_market

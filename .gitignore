@@ -61,3 +61,7 @@ arm64x_wrapper/*.ime
 arm64x_wrapper/*.lib
 arm64x_wrapper/*.exp
 /output/nova-data/
+/nova-ui/
+/output/NovaSkinRenderer.dll
+/output/obj/skin/
+/.verify/

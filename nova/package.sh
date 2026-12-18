@@ -101,7 +101,7 @@ if [ -z "${NOVA_SKIP_BUILD:-}" ]; then
 
   echo "== 同步 rime_deployer.exe 到 Windows output 并备份关键产物到本地"
   wssh 'if exist C:\nova\src\librime\dist\bin\rime_deployer.exe copy /y C:\nova\src\librime\dist\bin\rime_deployer.exe C:\nova\nova-windows\output\ >nul' >/dev/null
-  for f in weasel.dll weaselx64.dll NovaServer.exe WeaselDeployer.exe NovaPlugins.exe WeaselSetup.exe WeaselLanguageProfile.ps1 \
+  for f in weasel.dll weaselx64.dll NovaServer.exe WeaselDeployer.exe NovaPlugins.exe NovaSkinRenderer.dll WeaselSetup.exe WeaselLanguageProfile.ps1 \
            start_service.bat stop_service.bat; do
     wget_ "C:/nova/nova-windows/output/$f" output/
     [ -f "output/$f" ] || { echo "没取到 $f"; exit 1; }

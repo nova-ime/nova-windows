@@ -1,8 +1,13 @@
 #include "NovaRenderer.h"
+#include "../NovaSkinRenderer/Api.h"
+#include <NovaLoaderLock.h>
+#include <NovaTheme.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <map>
+#include <mutex>
 
 using Microsoft::WRL::ComPtr;
 
@@ -68,11 +73,196 @@ NovaUIStyle UIStyleOf(const NovaRenderer::Style& style) {
   return s;
 }
 
+// A window can be destroyed during DLL detach. As with D2D, defer resource
+// release to the next safe entry on this rendering thread in that case.
+struct SkinInstance {
+  HMODULE module = nullptr;
+  const nova_skin::Api* api = nullptr;
+  void* handle = nullptr;
+  SkinInstance* next = nullptr;
+
+  ~SkinInstance() {
+    if (handle)
+      api->close(handle);
+    if (module)
+      FreeLibrary(module);
+  }
+};
+
+thread_local SkinInstance* deferred_skins = nullptr;
+
+struct SkinDeleter {
+  void operator()(SkinInstance* skin) const noexcept {
+    if (nova_win::IsLoaderLockHeld()) {
+      skin->next = deferred_skins;
+      deferred_skins = skin;
+    } else {
+      delete skin;
+    }
+  }
+};
+using SkinPtr = std::unique_ptr<SkinInstance, SkinDeleter>;
+
+void DrainDeferredSkins() {
+  if (!deferred_skins || nova_win::IsLoaderLockHeld())
+    return;
+  while (deferred_skins) {
+    auto* skin = deferred_skins;
+    deferred_skins = skin->next;
+    delete skin;
+  }
+}
+
+bool IsRegularFile(const std::filesystem::path& file) {
+  const DWORD attrs = GetFileAttributesW(file.c_str());
+  return attrs != INVALID_FILE_ATTRIBUTES &&
+         !(attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
+}
+
+SkinPtr OpenSkin(const std::filesystem::path& theme) {
+#if !defined(_WIN64)
+  return {};
+#else
+  if (!theme.is_absolute() || theme.filename() != L"theme.yaml" ||
+      nova_win::IsLoaderLockHeld() ||
+      !IsRegularFile(theme.parent_path() / L"skin.yaml"))
+    return {};
+  // Never search the hosting application, working directory or skin package.
+  const auto file = nova_theme::renderer_path();
+  if (!file.is_absolute() || !IsRegularFile(file))
+    return {};
+  SkinPtr skin(new SkinInstance);
+  skin->module = LoadLibraryExW(
+      file.c_str(), nullptr,
+      LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+  if (!skin->module)
+    return {};
+  auto get_api = reinterpret_cast<nova_skin::GetApi>(
+      GetProcAddress(skin->module, "NovaSkinGetApi"));
+  const auto* api = get_api ? get_api(nova_skin::kVersion) : nullptr;
+  if (!api || !api->open || !api->close || !api->arrange || !api->paint)
+    return {};
+  skin->api = api;
+  skin->handle = api->open(theme.c_str());
+  if (!skin->handle)
+    return {};
+  return skin;
+#endif
+}
+
+// The renderer owns the only persistent reference to this mailbox. Replacing
+// it on a theme revision, reset or teardown invalidates all older work, even
+// when the theme path or HWND is reused. The worker never owns a view.
+struct SkinResult {
+  SkinPtr skin;
+  std::atomic<bool> ready{false};
+};
+
+struct SkinRequest {
+  std::filesystem::path path;
+  HWND window;
+  std::weak_ptr<SkinResult> destination;
+};
+
+// Allow a new selection to overtake one slow decode. Further changes replace
+// the single queued request. Never hold this lock across IO, COM or DLL calls.
+struct SkinQueue {
+  std::mutex mutex;
+  unsigned running = 0;
+  std::unique_ptr<SkinRequest> next;
+};
+
+#if defined(_WIN64)
+struct SkinWork {
+  std::shared_ptr<SkinQueue> queue;
+  std::unique_ptr<SkinRequest> request;
+  HMODULE owner = nullptr;
+};
+
+void PrepareSkin(const SkinRequest& request) {
+  if (request.destination.expired() ||
+      FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)))
+    return;
+  SkinPtr skin;
+  try {
+    skin = OpenSkin(request.path);
+  } catch (...) {
+    // Optional artwork must not throw through the system callback.
+  }
+  CoUninitialize();
+  if (!skin)
+    return;
+  if (auto result = request.destination.lock()) {
+    result->skin = std::move(skin);
+    result->ready.store(true, std::memory_order_release);
+    PostMessageW(request.window, NovaRenderer::kSkinReady, 0, 0);
+  }
+}
+
+void CALLBACK RunSkinWork(PTP_CALLBACK_INSTANCE instance, void* context) {
+  std::unique_ptr<SkinWork> work(static_cast<SkinWork*>(context));
+  // The TSF DLL may otherwise unload as soon as the panel goes away.
+  FreeLibraryWhenCallbackReturns(instance, work->owner);
+  auto& queue = *work->queue;
+  for (;;) {
+    PrepareSkin(*work->request);
+    std::lock_guard<std::mutex> lock(queue.mutex);
+    if (!queue.next) {
+      --queue.running;
+      return;
+    }
+    work->request = std::move(queue.next);
+  }
+}
+
+std::shared_ptr<SkinResult> QueueSkin(const NovaRenderer::Style& style,
+                                      std::shared_ptr<SkinQueue>& queue) {
+  if (nova_win::IsLoaderLockHeld() || !style.theme_path.is_absolute() ||
+      style.theme_path.filename() != L"theme.yaml")
+    return {};
+  auto result = std::make_shared<SkinResult>();
+  if (!queue)
+    queue = std::make_shared<SkinQueue>();
+  auto work = std::make_unique<SkinWork>();
+  work->queue = queue;
+  work->request = std::make_unique<SkinRequest>();
+  work->request->path = style.theme_path;
+  work->request->window = style.skin_window;
+  work->request->destination = result;
+  {
+    std::lock_guard<std::mutex> lock(queue->mutex);
+    if (queue->running >= 2) {
+      queue->next = std::move(work->request);
+      return result;
+    }
+    ++queue->running;
+  }
+  if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                         reinterpret_cast<LPCWSTR>(&RunSkinWork),
+                         &work->owner)) {
+    // Transfer ownership before submission. The callback can finish inline
+    // with respect to the submitting thread.
+    auto* context = work.release();
+    if (TrySubmitThreadpoolCallback(RunSkinWork, context, nullptr))
+      return result;
+    work.reset(context);
+    FreeLibrary(work->owner);
+  }
+  std::lock_guard<std::mutex> lock(queue->mutex);
+  --queue->running;
+  return {};
+}
+#endif
+
 }  // namespace
 
 struct NovaRenderer::Impl {
   IDWriteFactory* dwrite = nullptr;
   Style style;
+  SkinPtr skin;
+  std::shared_ptr<SkinResult> pending;
+  std::shared_ptr<SkinQueue> queue;
+  nova_skin::Layout decoration{};
   NovaUIStyle ui{};
   std::wstring face, latin, mono;
   std::map<std::pair<int, int>, ComPtr<IDWriteTextFormat>> formats;
@@ -192,8 +382,80 @@ NovaRenderer::~NovaRenderer() {
 }
 
 void NovaRenderer::Reset() {
+  ResetLayout();
+  DisableSkin();
+  impl_->style = {};
+  DrainDeferredSkins();
+}
+
+void NovaRenderer::ResetLayout() {
   impl_->ReleaseLayout();
-  width_ = height_ = 0;
+  width_ = height_ = left_ = top_ = 0;
+}
+
+void NovaRenderer::ClearContent(const Style& style) {
+  const auto& d = *impl_;
+  if ((d.skin || d.pending) && d.style.theme == style.theme &&
+      d.style.theme_path == style.theme_path &&
+      d.style.skin_window == style.skin_window) {
+    ResetLayout();
+  } else {
+    // Don't consume a theme change until there is content to load it for.
+    Reset();
+  }
+}
+
+bool NovaRenderer::WaitingForContent() const {
+  return !impl_->view && (impl_->skin || impl_->pending);
+}
+
+void NovaRenderer::DisableSkin() {
+  // Keep the theme identity until it changes. A failed component must not
+  // cause an endless cycle of load, paint failure and redraw.
+  impl_->pending.reset();
+  impl_->skin.reset();
+}
+
+bool NovaRenderer::SkinReady() const {
+  const auto& pending = impl_->pending;
+  return pending && pending->ready.load(std::memory_order_acquire);
+}
+
+bool NovaRenderer::has_skin() const {
+  return impl_->view && impl_->skin;
+}
+
+const nova_skin::Layout* NovaRenderer::skin_layout() const {
+  return has_skin() ? &impl_->decoration : nullptr;
+}
+
+double NovaRenderer::content_width() const {
+  return impl_->view ? impl_->view->width : 0;
+}
+
+double NovaRenderer::content_height() const {
+  return impl_->view ? impl_->view->height : 0;
+}
+
+void NovaRenderer::FitMargins(double left,
+                              double top,
+                              double right,
+                              double bottom,
+                              double scale) {
+  if (!has_skin())
+    return;
+  const auto& e = impl_->decoration.extra;
+  left_ = (std::clamp)(left, 0., double(e.left));
+  top_ = (std::clamp)(top, 0., double(e.top));
+  // Window positions are physical integers. Snap the content translation
+  // to the same pixel so fractional DPI does not move or blur native text.
+  if (scale > 0) {
+    left_ = std::round(left_ * scale) / scale;
+    top_ = std::round(top_ * scale) / scale;
+  }
+  width_ = content_width() + left_ + (std::clamp)(right, 0., double(e.right));
+  height_ =
+      content_height() + top_ + (std::clamp)(bottom, 0., double(e.bottom));
 }
 
 double NovaRenderer::FullHeight(const Style& style) {
@@ -211,7 +473,7 @@ bool NovaRenderer::Build(IDWriteFactory* dwrite,
                          const Style& style,
                          double max_width,
                          bool upward) {
-  Reset();
+  ResetLayout();
   if (!dwrite)
     return false;
   Impl& d = *impl_;
@@ -288,6 +550,16 @@ bool NovaRenderer::BuildContent(IDWriteFactory* dwrite,
   Impl& d = *impl_;
   if (!dwrite || !view)
     return false;
+  // The letters row is laid out next to word blocks, or alone for a single
+  // letter (no blocks yet). With no blocks, no candidates, no preedit and no
+  // letters there is nothing to draw but the empty card (a small dark dot
+  // after the first letter), so show nothing.
+  if (view->block_count == 0 && view->candidate_count == 0 &&
+      (!view->preedit || !*view->preedit) &&
+      (!view->letters || !*view->letters)) {
+    ClearContent(style);
+    return false;
+  }
   NovaUIStyle ui = UIStyleOf(style);
   std::wstring face = style.face, latin, mono;
   if (style.theme) {
@@ -300,22 +572,18 @@ bool NovaRenderer::BuildContent(IDWriteFactory* dwrite,
     d.formats.clear();
   }
   d.dwrite = dwrite;
+  DrainDeferredSkins();
+  const bool theme_changed = d.style.theme != style.theme ||
+                             d.style.theme_path != style.theme_path ||
+                             d.style.skin_window != style.skin_window;
+  if (theme_changed)
+    DisableSkin();
   d.style = style;
   d.ui = ui;
   d.face = face;
   d.latin = latin;
   d.mono = mono;
   d.source = view;
-  // The letters row is laid out next to word blocks, or alone for a single
-  // letter (no blocks yet). With no blocks, no candidates, no preedit and no
-  // letters there is nothing to draw but the empty card (a small dark dot
-  // after the first letter), so show nothing.
-  if (view->block_count == 0 && view->candidate_count == 0 &&
-      (!view->preedit || !*view->preedit) &&
-      (!view->letters || !*view->letters)) {
-    Reset();
-    return false;
-  }
   if (d.layout) {
     nova_ui_layout_free(d.layout);
     d.layout = nullptr;
@@ -341,15 +609,40 @@ bool NovaRenderer::BuildContent(IDWriteFactory* dwrite,
   }
   d.view = nova_ui_layout_view(d.layout);
   d.regions = nova_ui_layout_regions(d.layout);
+  left_ = top_ = 0;
   width_ = d.view->width;
   height_ = d.view->height;
+#if defined(_WIN64)
+  if (theme_changed && style.theme && !style.theme_path.empty()) {
+    try {
+      if (style.skin_window)
+        d.pending = QueueSkin(style, d.queue);
+      else
+        d.skin = OpenSkin(style.theme_path);
+    } catch (...) {
+      DisableSkin();
+    }
+  } else if (SkinReady()) {
+    d.skin = std::move(d.pending->skin);
+    d.pending.reset();
+  }
+#endif
+  if (d.skin) {
+    if (d.regions &&
+        d.skin->api->arrange(d.skin->handle, d.regions, &d.decoration)) {
+      const auto& e = d.decoration.extra;
+      FitMargins(e.left, e.top, e.right, e.bottom);
+    } else {
+      DisableSkin();
+    }
+  }
   return true;
 }
 
-void NovaRenderer::Paint(ID2D1RenderTarget* rt, float scale, int hover) const {
+bool NovaRenderer::Paint(ID2D1RenderTarget* rt, float scale, int hover) const {
   const Impl& d = *impl_;
   if (!rt || !d.view)
-    return;
+    return true;
   const NovaUILayoutView& v = *d.view;
   const NovaUITheme* theme = d.style.theme.get();
   float old_dx, old_dy;
@@ -357,10 +650,17 @@ void NovaRenderer::Paint(ID2D1RenderTarget* rt, float scale, int hover) const {
   rt->SetDpi(96.0f, 96.0f);
   D2D1_MATRIX_3X2_F base;
   rt->GetTransform(&base);
-  rt->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) * base);
+  rt->SetTransform(D2D1::Matrix3x2F::Translation(float(left_), float(top_)) *
+                   D2D1::Matrix3x2F::Scale(scale, scale) * base);
 
   ComPtr<ID2D1SolidColorBrush> brush;
-  rt->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 1), &brush);
+  ComPtr<ID2D1SolidColorBrush> hl_brush;
+  if (FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 1), &brush)) ||
+      FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 1), &hl_brush))) {
+    rt->SetTransform(base);
+    rt->SetDpi(old_dx, old_dy);
+    return false;
+  }
   auto fill = [&](const NovaUIBox& b, NovaUIColor color) {
     brush->SetColor(ColorOf(theme, color));
     D2D1_RECT_F r = D2D1::RectF((float)b.rect.x, (float)b.rect.y,
@@ -373,16 +673,23 @@ void NovaRenderer::Paint(ID2D1RenderTarget* rt, float scale, int hover) const {
       rt->FillRectangle(r, brush.Get());
   };
 
-  if (d.regions && d.regions->has_backdrop) {
+  const bool skinned = d.skin && d.skin->api->paint(d.skin->handle, rt);
+  if (!skinned && d.regions && d.regions->has_backdrop) {
     NovaUIBox card = {d.regions->backdrop_rect,
-                      nova_ui_style_corner_radius(&d.ui),
-                      NOVA_COLOR_CARD};
+                      nova_ui_style_corner_radius(&d.ui), NOVA_COLOR_CARD};
     fill(card, NOVA_COLOR_CARD);
-  } else if (v.card) {
+  } else if (!skinned && v.card) {
     NovaUIBox card = {{0, 0, v.width, v.height},
                       nova_ui_style_corner_radius(&d.ui),
                       NOVA_COLOR_CARD};
     fill(card, NOVA_COLOR_CARD);
+  }
+  if (d.regions && d.regions->has_divider) {
+    const auto& r = *d.regions;
+    brush->SetColor(ColorOf(theme, NOVA_COLOR_DIVIDER));
+    const float y = float(r.divider_y);
+    rt->DrawLine(D2D1::Point2F(float(r.divider_left), y),
+                 D2D1::Point2F(float(r.divider_right), y), brush.Get(), 1);
   }
   for (int i = 0; i < v.link_count; i++)
     fill(v.links[i], v.links[i].color);
@@ -436,8 +743,6 @@ void NovaRenderer::Paint(ID2D1RenderTarget* rt, float scale, int hover) const {
   }
 
   Impl& dm = *const_cast<Impl*>(impl_);
-  ComPtr<ID2D1SolidColorBrush> hl_brush;
-  rt->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 1), &hl_brush);
   for (int i = 0; i < v.run_count; i++) {
     const NovaUIRun& r = v.runs[i];
     std::wstring w = ToWide(r.text);
@@ -465,11 +770,14 @@ void NovaRenderer::Paint(ID2D1RenderTarget* rt, float scale, int hover) const {
   }
   rt->SetTransform(base);
   rt->SetDpi(old_dx, old_dy);
+  return !d.skin || skinned;
 }
 
 int NovaRenderer::HitTest(double x, double y) const {
   if (!impl_->view)
     return -1;
+  x -= left_;
+  y -= top_;
   const NovaUILayoutView& v = *impl_->view;
   // first match wins, same as the Mac panel
   for (int i = 0; i < v.hit_count; i++) {

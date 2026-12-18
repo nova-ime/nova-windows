@@ -46,22 +46,30 @@ std::vector<nova_plugins::Plugin> choices(
 std::string current_layout(const std::vector<nova_plugins::Plugin>& all);
 std::string current_aux(const std::vector<nova_plugins::Plugin>& all);
 
-// 正在用的插件：打法或辅助码选的就是它（换辅助码编译中时，要换成的那个也算：building_aux）。
+// 打法、辅助码（含正在编译的 building_aux）或当前解析出的主题插件。
+// 主题按 ID 和实际路径判断，允许同时启用多套。
 bool in_use(const nova_plugins::Plugin& p,
             const std::vector<nova_plugins::Plugin>& all,
             const std::string& building_aux);
 
-// 导入前轻量预检（不解压整个包），用于识别第三方模型插件以在导入前弹风险确认框。
+// 导入前仅检查清单和主题的可选说明、效果图。安装仍须校验整个包。
+inline constexpr size_t kPreviewMaxBytes = 2 * 1024 * 1024;
 struct ImportPreview {
   bool is_model = false;
+  bool is_theme = false;
+  bool is_raw_dict = false;
   std::string id;
   std::string name;
   std::string author;
   std::string license;
   int64_t model_size_bytes = 0;
+  std::string manifest_sha256;
+  std::string readme;
+  std::string preview_png;
 };
 
 ImportPreview inspect_plugin(const std::filesystem::path& source);
+std::string read_theme_preview(const nova_plugins::Plugin& plugin);
 
 struct ImportOutcome {
   bool ok = false;
@@ -72,7 +80,8 @@ struct ImportOutcome {
 // 校验 .novaplugin / .zip / 文件夹（选 manifest.yaml
 // 时用它所在的文件夹），通过后装进用户目录， 打开它的开关，NovaPluginsGen
 // 加一。要读词条表算辅助码覆盖率，可能要几秒，在后台线程里调。
-ImportOutcome import_plugin(const std::filesystem::path& source);
+ImportOutcome import_plugin(const std::filesystem::path& source,
+                            const std::string& confirmed_manifest = {});
 
 // 供插件市场在线安装/更新：校验并解压安装 .novaplugin 包。
 // 新装时启用（模型插件默认关），覆盖更新时保留用户原有的开关状态；成功时

@@ -995,8 +995,9 @@ void RimeWithWeaselHandler::_ApplyNovaOptions(RimeSessionId session_id) {
 
 // lua 用 io.open 读插件，Windows
 // 上它按系统代码页解释路径：路径里有中文（用户名）时换成 8.3 短路径。
-// 探测本机 DirectWrite 是否缺少 CJK 扩展区（A–I）字形，返回逗号分隔的缺失区号（如 "C,D,E,F,H,I"）。
-// 通过动态加载 dwrite.dll 调用 IDWriteFactory2::GetSystemFontFallback，不增加额外链接依赖。
+// 探测本机 DirectWrite 是否缺少 CJK
+// 扩展区（A–I）字形，返回逗号分隔的缺失区号（如 "C,D,E,F,H,I"）。 通过动态加载
+// dwrite.dll 调用 IDWriteFactory2::GetSystemFontFallback，不增加额外链接依赖。
 struct NovaProbeTextSource : public IDWriteTextAnalysisSource {
   std::wstring text;
   explicit NovaProbeTextSource(std::wstring t) : text(std::move(t)) {}
@@ -1048,10 +1049,10 @@ struct NovaProbeTextSource : public IDWriteTextAnalysisSource {
     *locale = L"zh-CN";
     return S_OK;
   }
-  HRESULT STDMETHODCALLTYPE GetNumberSubstitution(
-      UINT32 pos,
-      UINT32* len,
-      IDWriteNumberSubstitution** sub) override {
+  HRESULT STDMETHODCALLTYPE
+  GetNumberSubstitution(UINT32 pos,
+                        UINT32* len,
+                        IDWriteNumberSubstitution** sub) override {
     *len = static_cast<UINT32>(text.size() - pos);
     *sub = nullptr;
     return S_OK;
@@ -1146,14 +1147,22 @@ static bool HasCodepointInMissingBlocks(const std::wstring& s,
     }
     char blk = 0;
     if (cp >= 0x20000) {
-      if (cp <= 0x2A6DF) blk = 'B';
-      else if (cp <= 0x2B73F) blk = 'C';
-      else if (cp <= 0x2B81F) blk = 'D';
-      else if (cp <= 0x2CEAF) blk = 'E';
-      else if (cp <= 0x2EBEF) blk = 'F';
-      else if (cp <= 0x2EE5F) blk = 'I';
-      else if (cp >= 0x30000 && cp <= 0x3134F) blk = 'G';
-      else if (cp >= 0x31350 && cp <= 0x323AF) blk = 'H';
+      if (cp <= 0x2A6DF)
+        blk = 'B';
+      else if (cp <= 0x2B73F)
+        blk = 'C';
+      else if (cp <= 0x2B81F)
+        blk = 'D';
+      else if (cp <= 0x2CEAF)
+        blk = 'E';
+      else if (cp <= 0x2EBEF)
+        blk = 'F';
+      else if (cp <= 0x2EE5F)
+        blk = 'I';
+      else if (cp >= 0x30000 && cp <= 0x3134F)
+        blk = 'G';
+      else if (cp >= 0x31350 && cp <= 0x323AF)
+        blk = 'H';
     } else if (cp >= 0x3400 && cp <= 0x4DBF) {
       blk = 'A';
     }
@@ -1542,7 +1551,7 @@ void RimeWithWeaselHandler::_UpdateUI(WeaselSessionId ipc_id) {
       if (weasel_status.composing) {
         _GetContext(weasel_context, session_id);
         if (!m_nova_missing_blocks.empty() && !nova::missing_glyph_notified()) {
-          bool hit = HasCodepointInMissingBlocks(weasel_context.nova_tree,
+          bool hit = HasCodepointInMissingBlocks(weasel_context.nova.tree,
                                                  m_nova_missing_blocks);
           if (!hit) {
             for (const auto& c : weasel_context.cinfo.candies) {

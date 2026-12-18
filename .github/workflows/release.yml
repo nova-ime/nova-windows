@@ -107,6 +107,7 @@ jobs:
             "NovaServer.exe",
             "WeaselDeployer.exe",
             "NovaPlugins.exe",
+            "NovaSkinRenderer.dll",
             "WeaselSetup.exe",
             "rime.dll",
             "rime_deployer.exe"

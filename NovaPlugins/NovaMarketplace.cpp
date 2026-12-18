@@ -1099,42 +1099,31 @@ FetchRegistryOutcome FetchRegistry() {
   return out;
 }
 
-InstallOutcome DownloadAndInstall(const MarketEntry& entry,
-                                  const std::string& succeeded_base,
-                                  const ProgressCallback& on_progress) {
-  InstallOutcome out;
-  if (!entry.min_nova_version.empty() &&
-      version_less(np::kNovaVersion, entry.min_nova_version)) {
-    out.message = L"安装「" + u8tow(entry.name) + L"」需要 Nova " +
-                  u8tow(entry.min_nova_version) + L" 或更高版本（当前为 " +
-                  u8tow(np::kNovaVersion) + L"）。";
-    return out;
-  }
+static std::wstring download_package(const MarketEntry& entry,
+                                     const std::string& succeeded_base,
+                                     const ProgressCallback& on_progress,
+                                     const fs::path& temp_zip) {
   if (!is_valid_sha256_hex(entry.sha256)) {
-    out.message = L"插件「" + u8tow(entry.name) + L"」缺少有效的 SHA-256 校验值，已拒绝下载。";
-    return out;
+    return L"插件「" + u8tow(entry.name) +
+           L"」缺少有效的 SHA-256 校验值，已拒绝下载。";
   }
 
   const std::string custom_u8 = wtou8(custom_registry_url());
   const auto urls = resolve_download_urls(entry, succeeded_base, custom_u8);
   if (urls.empty()) {
-    out.message = L"插件「" + u8tow(entry.name) + L"」没有可用的下载地址。";
-    return out;
+    return L"插件「" + u8tow(entry.name) + L"」没有可用的下载地址。";
   }
 
   const uint64_t max_bytes = (entry.type == "model") ? kMaxModelBytes : kMaxPluginBytes;
   if (entry.size > 0 && static_cast<uint64_t>(entry.size) > max_bytes) {
-    out.message = L"插件包大小超过安全上限。";
-    return out;
+    return L"插件包大小超过安全上限。";
   }
 
   WinHttpHandle session(open_http_session());
   if (!session) {
-    out.message = L"无法初始化系统网络组件（WinHTTP）。";
-    return out;
+    return L"无法初始化系统网络组件（WinHTTP）。";
   }
 
-  const fs::path temp_zip = make_temp_plugin_file();
   std::error_code ec;
   bool downloaded_ok = false;
   std::vector<std::wstring> dl_errors;
@@ -1143,8 +1132,7 @@ InstallOutcome DownloadAndInstall(const MarketEntry& entry,
     fs::remove(temp_zip, ec);
     std::ofstream ofs(temp_zip, std::ios::binary | std::ios::trunc);
     if (!ofs) {
-      out.message = L"无法在临时目录创建下载文件。";
-      return out;
+      return L"无法在临时目录创建下载文件。";
     }
 
     auto last_report = std::chrono::steady_clock::now();
@@ -1188,13 +1176,13 @@ InstallOutcome DownloadAndInstall(const MarketEntry& entry,
 
   if (!downloaded_ok) {
     fs::remove(temp_zip, ec);
-    out.message = L"下载「" + u8tow(entry.name) + L"」失败：\n";
+    std::wstring message = L"下载「" + u8tow(entry.name) + L"」失败：\n";
     for (size_t i = 0; i < dl_errors.size(); ++i) {
       if (i > 0)
-        out.message += L"\n";
-      out.message += L"· " + dl_errors[i];
+        message += L"\n";
+      message += L"· " + dl_errors[i];
     }
-    return out;
+    return message;
   }
 
   if (on_progress)
@@ -1204,13 +1192,57 @@ InstallOutcome DownloadAndInstall(const MarketEntry& entry,
   if (!sha256_hex_file(temp_zip, &actual_sha256) ||
       np::lower(actual_sha256) != np::lower(entry.sha256)) {
     fs::remove(temp_zip, ec);
-    out.message = L"安装失败：「" + u8tow(entry.name) +
-                  L"」SHA-256 校验值不匹配（期望 " + u8tow(entry.sha256.substr(0, 12)) +
-                  L"…，实际 " + u8tow(actual_sha256.empty() ? "none" : actual_sha256.substr(0, 12)) +
-                  L"…），已删除临时文件。";
+    return L"校验失败：「" + u8tow(entry.name) +
+           L"」SHA-256 校验值不匹配（期望 " +
+           u8tow(entry.sha256.substr(0, 12)) + L"…，实际 " +
+           u8tow(actual_sha256.empty() ? "none" : actual_sha256.substr(0, 12)) +
+           L"…），已删除临时文件。";
+  }
+  return {};
+}
+
+ThemePreview DownloadThemePreview(const MarketEntry& entry,
+                                  const std::string& succeeded_base,
+                                  const ProgressCallback& on_progress) {
+  ThemePreview out;
+  if (entry.type != "theme") {
+    out.error = L"只有外观主题支持下载预览。";
     return out;
   }
+  const auto temp_zip = make_temp_plugin_file();
+  out.error = download_package(entry, succeeded_base, on_progress, temp_zip);
+  if (!out.error.empty())
+    return out;
+  auto preview = nova_store::inspect_plugin(temp_zip);
+  std::error_code ec;
+  fs::remove(temp_zip, ec);
+  if (!preview.is_theme || preview.id != entry.id) {
+    out.error = L"无法确认主题包与市场条目一致，已取消预览。";
+    return out;
+  }
+  out.id = entry.id;
+  out.sha256 = entry.sha256;
+  out.readme = std::move(preview.readme);
+  out.png = std::move(preview.preview_png);
+  return out;
+}
 
+InstallOutcome DownloadAndInstall(const MarketEntry& entry,
+                                  const std::string& succeeded_base,
+                                  const ProgressCallback& on_progress) {
+  InstallOutcome out;
+  if (!entry.min_nova_version.empty() &&
+      version_less(np::kNovaVersion, entry.min_nova_version)) {
+    out.message = L"安装「" + u8tow(entry.name) + L"」需要 Nova " +
+                  u8tow(entry.min_nova_version) + L" 或更高版本（当前为 " +
+                  u8tow(np::kNovaVersion) + L"）。";
+    return out;
+  }
+  const auto temp_zip = make_temp_plugin_file();
+  out.message = download_package(entry, succeeded_base, on_progress, temp_zip);
+  if (!out.message.empty())
+    return out;
+  std::error_code ec;
   std::wstring install_err;
   const bool installed =
       nova_store::install_archive(temp_zip, &out.installed_id, &install_err, &out.plugin);

@@ -30,6 +30,12 @@
     <ClInclude Include="NovaPluginsAppWindow.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="StaticSkinComponent.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="ThemePreview.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="stdafx.cpp">

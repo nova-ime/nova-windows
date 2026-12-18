@@ -38,6 +38,7 @@ class WeaselPanel {
   static const int AUTOREV_TIMER = 20241209;
   static const int AUTOHIDE_TIMER = 20241107;
   static const int IDLE_TIMER = 20241210;
+  static const int SKIN_GAP_TIMER = 20261216;
 
   HWND hwnd() const;
 
@@ -53,8 +54,10 @@ class WeaselPanel {
   void _ApplyServerSnapshot(const ServerUiSnapshot& snap);
   // Nova candidate panel (nova-ui), used when the Nova schema is active.
   bool _NovaWanted() const;
-  void _RefreshNova();
-  void _NovaReposition();
+  void _Refresh(bool skin_ready);
+  void _RefreshNova(bool skin_ready);
+  bool _SetNovaInputMask(const CSize& size, const RECT& content);
+  void _ClearNovaInputMask();
   void _NovaPerform(int hit_index);
   NovaRenderer::Style _NovaStyle() const;
   void _Reposition(bool adj = false);
@@ -97,6 +100,8 @@ class WeaselPanel {
   // helper to clear any active timers
   void _ClearTimers();
   void _UpdateIdleTimer();
+  void _UpdateSkinGap();
+  void _EndSkinGap();
 
   RECT m_inputPos{0, 0, 0, 0};
   CPoint m_lastCursorPos = {-1, -1};
@@ -138,6 +143,9 @@ class WeaselPanel {
   NovaRenderer m_nova;
   bool m_nova_active = false;
   bool m_nova_anchored = false;
+  SIZE m_nova_mask_size{};
+  RECT m_nova_mask_content{};
+  DPI_AWARENESS_CONTEXT m_nova_anchor_dpi = nullptr;
   bool m_nova_upward = false;
   bool m_nova_tracking = false;
   int m_nova_left = 0;
@@ -147,6 +155,7 @@ class WeaselPanel {
   std::vector<RECT> m_gdi_cand_rects;
   int m_nova_hover = -1;
   int m_nova_pressed = -1;
+  bool m_theme_refresh_pending = false;
   int m_nova_scroll = 0;
   // window handle and per-instance click timer
   HWND m_hWnd;
@@ -160,6 +169,7 @@ class WeaselPanel {
   UINT_PTR m_clickTimer = 0;
   UINT_PTR m_autoHideTimer = 0;
   UINT_PTR m_idleTimer = 0;
+  ULONGLONG m_skinDeadline = 0;
   int m_lastWindowWidth = -1;
   int m_lastWindowHeight = -1;
   bool m_in_refresh = false;

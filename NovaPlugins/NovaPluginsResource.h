@@ -1,3 +1,7 @@
 #pragma once
 
 #define IDI_NOVA_PLUGINS 101
+#define IDD_THEME_IMPORT 102
+#define IDC_THEME_SUMMARY 103
+#define IDC_THEME_PICTURE 104
+#define IDC_THEME_README 105

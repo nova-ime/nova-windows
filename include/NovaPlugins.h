@@ -16,6 +16,7 @@
 //   clang++ -std=c++17 nova/tests/plugins/novaplugin_check.cpp -Iinclude
 // 字符串一律 UTF-8。
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -1508,10 +1509,7 @@ struct Check {
     return true;
   }
 
-  static bool parse_skin_int(const std::string& raw,
-                             int lo,
-                             int hi,
-                             int* out) {
+  static bool parse_skin_int(const std::string& raw, int lo, int hi, int* out) {
     const std::string s = detail::scalar(raw);
     if (s.empty())
       return false;
@@ -1585,7 +1583,7 @@ struct Check {
     static constexpr uint64_t kSkinMaxPngPixels = 4194304;
     static constexpr size_t kSkinMaxDecorations = 16;
     static const std::unordered_set<std::string> kDecoKeys = {
-        "image", "side",    "mode",  "layer", "width", "x",
+        "image", "side",    "mode",    "layer", "width", "x",
         "y",     "opacity", "spacing", "count", "avoid"};
     static const std::unordered_set<std::string> kSides = {"left", "right",
                                                            "top", "bottom"};
@@ -1815,7 +1813,8 @@ struct Check {
       const uint64_t eff_w = item.second > 0 ? item.second : iw;
       if (eff_w > 512 || eff_w * ih > 512 * iw) {
         if (!deco_dim_err) {
-          errors.push_back(u8"skin.yaml 的 decorations 渲染尺寸不能超过 512 像素");
+          errors.push_back(
+              u8"skin.yaml 的 decorations 渲染尺寸不能超过 512 像素");
           deco_dim_err = true;
         }
       }
@@ -1842,7 +1841,7 @@ struct Check {
     if (errors.size() > before)
       return;
     static const std::unordered_set<std::string> kTop = {
-        "version", "name",  "author", "appearance", "font",
+        "version", "name",   "author", "appearance", "font",
         "shape",   "layout", "style",  "colors"};
     static const std::unordered_map<std::string,
                                     std::unordered_set<std::string>>
@@ -1979,14 +1978,13 @@ struct Check {
         }
       } else if (name != "README.md" && name != "LICENSE" &&
                  name != "LICENSE.txt") {
-        errors.push_back(
-            name +
-            u8"：font 插件只能包含字体文件（.ttf / .otf / .ttc）、README.md 或 LICENSE");
+        errors.push_back(name +
+                         u8"：font 插件只能包含字体文件（.ttf / .otf / "
+                         u8".ttc）、README.md 或 LICENSE");
       }
     }
     if (font_count == 0)
-      errors.push_back(
-          u8"font 插件至少要有一个字体文件（.ttf / .otf / .ttc）");
+      errors.push_back(u8"font 插件至少要有一个字体文件（.ttf / .otf / .ttc）");
   }
 
   void check_punct(const std::string& data) {
@@ -2750,6 +2748,8 @@ struct Plugin {
   fs::path dir;
   bool builtin = false;
   bool overrides = false;  // 用户插件，id 和某个内置插件相同（盖住了它）
+  bool has_static_skin = false;  // 主题清单列出了 skin.yaml，供插件中心提示选装
+  std::string preview_sha256;  // 仅记录主题预览图的摘要，扫描时不缓存图片
   std::vector<std::string>
       problems;  // 不能用的原因。非空时不出现在输入方式、辅助码的选项里
 
@@ -2861,6 +2861,15 @@ inline Plugin make_plugin_from_manifest(
   Plugin p;
   p.id = folder;
   p.type = m.str("type");
+  if (p.type == "theme" && problems.empty()) {
+    const auto items = m.maps.find("files");
+    if (items != m.maps.end()) {
+      p.has_static_skin = items->second.count("skin.yaml") != 0;
+      auto preview = items->second.find("preview.png");
+      if (preview != items->second.end())
+        p.preview_sha256 = lower(preview->second);
+    }
+  }
   p.name = m.str("name", folder);
   p.version = m.str("version");
   p.author = m.str("author");
@@ -2903,7 +2912,8 @@ inline Plugin make_plugin_from_manifest(
       ps.label = "优先出词";
       ps.default_value = "false";
       ps.hint =
-          "默认仅作备选（不抢日常首选），手选一次即由当前 App 记忆提权；仅建议个人小词库或术语表开启。";
+          "默认仅作备选（不抢日常首选），手选一次即由当前 App "
+          "记忆提权；仅建议个人小词库或术语表开启。";
       p.settings.push_back(std::move(ps));
     }
   }
@@ -3308,12 +3318,19 @@ inline ImportResult install_folder(
     const std::vector<Plugin>& builtins,
     const Syllables* syllables,
     const std::function<std::optional<BaseChars>()>& base,
-    const std::string& nova_version = resolve_nova_version(kRawNovaVersion)) {
+    const std::string& nova_version = resolve_nova_version(kRawNovaVersion),
+    const std::string& confirmed_manifest = {}) {
   ImportResult r;
   Folder f = read_folder(root);
   if (!f.manifest) {
     r.problems = f.errors;
     r.problems.push_back(u8"没有 manifest.yaml");
+    return r;
+  }
+  // 用户确认后源包可能被替换。清单绑定了每个文件的摘要，下面照常校验全部内容。
+  if (!confirmed_manifest.empty() &&
+      sha256(*f.manifest) != confirmed_manifest) {
+    r.failure = u8"确认后插件内容发生变化，请重新导入。";
     return r;
   }
   std::vector<std::string> ignore;

@@ -3,9 +3,13 @@
 #include "NovaMarketplace.h"
 #include "NovaPluginsResource.h"
 #include "NovaPluginStore.h"
+#include "StaticSkinComponent.h"
+#include "ThemePreview.h"
 #include <NovaOptions.h>
+#include <NovaThemeChange.h>
 #include <WeaselIPC.h>
 #include <WeaselUtility.h>
+#include <shlobj.h>
 #include <windowsx.h>
 #include <cmath>
 #include <cstdio>
@@ -13,6 +17,7 @@
 
 namespace np = nova_plugins;
 namespace nm = nova_market;
+namespace skin_component = nova_plugins_app::static_skin;
 namespace fs = std::filesystem;
 
 namespace {
@@ -25,8 +30,10 @@ constexpr ULONG_PTR kCopyImportMagic = 0x4E4F5641;
 constexpr UINT WM_NOVA_MARKET_FETCHED = WM_APP + 10;    // lParam: nm::FetchRegistryOutcome*
 constexpr UINT WM_NOVA_TASK_PROGRESS = WM_APP + 11;     // lParam: std::wstring*
 constexpr UINT WM_NOVA_MARKET_INSTALLED = WM_APP + 12;  // lParam: nm::InstallOutcome*
-constexpr UINT WM_NOVA_MODEL_CONFIRM = WM_APP + 13;     // lParam: LocalModelConfirm*
+constexpr UINT WM_NOVA_LOCAL_CONFIRM = WM_APP + 13;     // lParam: LocalConfirm*
 constexpr UINT WM_NOVA_LOCAL_IMPORTED = WM_APP + 14;    // lParam: nova_store::ImportOutcome*
+constexpr UINT WM_NOVA_MARKET_PREVIEW =
+    WM_APP + 15;  // lParam: nm::ThemePreview*
 
 enum : int {
   IDC_MODE_INSTALLED = 3001,
@@ -47,6 +54,8 @@ enum : int {
   IDC_BTN_OPEN_DIR = 3022,
   IDC_BTN_HOMEPAGE = 3023,
   IDC_BTN_UNINSTALL = 3024,
+  IDC_BTN_SKIN = 3025,
+  IDC_BTN_PREVIEW = 3026,
 
   IDC_README = 3030,
   IDC_STATUS = 3031,
@@ -93,9 +102,10 @@ struct SettingCtrl {
   int slider_scale = 10;
 };
 
-struct LocalModelConfirm {
+struct LocalConfirm {
   std::wstring path;
   nova_store::ImportPreview preview;
+  nova_plugins_app::ThemePicture picture;
 };
 
 struct ThemePalette {
@@ -224,6 +234,7 @@ struct AppWindow {
   size_t batch_total = 0;
   size_t batch_done = 0;
   size_t batch_ok = 0;
+  bool batch_has_skin = false;
   std::vector<std::wstring> batch_failures;
 
   // 左侧分组列表 + 底栏
@@ -246,6 +257,8 @@ struct AppWindow {
 
   HWND btn_primary = NULL;
   HWND btn_update = NULL;
+  HWND btn_skin = NULL;
+  HWND btn_preview = NULL;
   HWND btn_open_dir = NULL;
   HWND btn_homepage = NULL;
   HWND btn_uninstall = NULL;
@@ -255,6 +268,9 @@ struct AppWindow {
   std::vector<SettingCtrl> setting_ctrls;
 
   HWND readme_edit = NULL;
+  RECT picture_rect{};
+  nova_plugins_app::ThemePicture picture;
+  nm::ThemePreview market_preview;
 
   std::wstring desc_text;
   std::wstring meta_text;
@@ -297,7 +313,7 @@ void sync_installed_fonts() {
 
   std::map<std::string, std::filesystem::path> desired;
   for (const auto& p : g->plugins) {
-    if (p.type != "font" || !p.usable() || !nova::plugin_enabled(w(p.id), p.builtin))
+    if (p.type != "font" || !p.usable() || !nova_store::is_enabled(p))
       continue;
     std::error_code ec;
     for (std::filesystem::directory_iterator it(p.dir, ec), end; !ec && it != end;
@@ -825,18 +841,22 @@ void layout() {
   const int btn_h = g->px(30);
   const int bgap = g->px(8);
   auto place_if_visible = [&](HWND btn, int w_dip) {
-    if (btn && IsWindowVisible(btn)) {
+    if (btn && (GetWindowLongPtrW(btn, GWL_STYLE) & WS_VISIBLE)) {
       const int bw = g->px(w_dip);
       if (ax > right_x && ax + bw > right_x + right_w) {
         ax = right_x;
         y += btn_h + g->px(6);
       }
-      move_ctrl(btn, ax, y, bw, btn_h);
+      // 说明换行后，旧按钮位置可能已被上方文字覆盖，移动时不能复制旧像素。
+      SetWindowPos(btn, NULL, ax, y, bw, btn_h,
+                   SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
       ax += bw + bgap;
     }
   };
   place_if_visible(g->btn_primary, g->mode == ViewMode::kMarket ? 132 : 104);
   place_if_visible(g->btn_update, 118);
+  place_if_visible(g->btn_skin, 118);
+  place_if_visible(g->btn_preview, 90);
   place_if_visible(g->btn_open_dir, 86);
   place_if_visible(g->btn_homepage, 86);
   place_if_visible(g->btn_uninstall, 66);
@@ -904,9 +924,12 @@ void layout() {
   const int readme_h = (std::max)(g->px(80), content_bottom - y);
   g->readme_frame_rect = {right_x, y, right_x + right_w, y + readme_h};
   const int pad = g->px(8);
-  move_ctrl(g->readme_edit, right_x + pad, y + pad,
+  const int picture_h = g->picture ? (std::min)(g->px(200), readme_h / 2) : 0;
+  g->picture_rect = {right_x + pad, y + pad, right_x + right_w - pad,
+                     y + picture_h};
+  move_ctrl(g->readme_edit, right_x + pad, y + pad + picture_h,
             (std::max)(g->px(40), right_w - pad * 2),
-            (std::max)(g->px(40), readme_h - pad * 2));
+            (std::max)(g->px(20), readme_h - pad * 2 - picture_h));
 
   InvalidateRect(g->hwnd, NULL, TRUE);
 }
@@ -1121,6 +1144,16 @@ const nm::MarketEntry* selected_market() {
 BadgeSpec installed_status_badge(const np::Plugin& p) {
   if (!p.usable())
     return make_status_badge(g->pal, L"不可用", 4);
+  if (p.type == "theme") {
+    const bool active = nova_store::in_use(p, g->plugins, "");
+    const bool enabled = active || nova_store::is_enabled(p);
+    std::wstring status = active    ? L"正在生效"
+                          : enabled ? L"已启用"
+                                    : L"已停用";
+    if (has_market_update(p))
+      status += L" · 可更新";
+    return make_status_badge(g->pal, status, active ? 1 : enabled ? 2 : 0);
+  }
   if (has_market_update(p))
     return make_status_badge(g->pal, L"可更新", 3);
   // 升级时已换成内置模糊音开关的插件：保持开着（退回 1.0.6.2 时继续生效），这个版本不加载。
@@ -1137,6 +1170,8 @@ std::optional<BadgeSpec> market_status_badge(const nm::MarketEntry& e) {
   const np::Plugin* inst = find_installed_plugin(e.id);
   if (!inst)
     return std::nullopt;
+  if (e.type == "theme" && inst->type == "theme")
+    return installed_status_badge(*inst);
   if (!e.version.empty() &&
       (inst->version.empty() ? !inst->builtin : nm::version_less(inst->version, e.version))) {
     return make_status_badge(g->pal, L"可更新", 3);
@@ -1176,6 +1211,9 @@ void update_details() {
     return;
 
   g->detail_badges.clear();
+  ShowWindow(g->btn_skin, SW_HIDE);
+  ShowWindow(g->btn_preview, SW_HIDE);
+  g->picture.clear();
 
   if (g->mode == ViewMode::kInstalled) {
     const np::Plugin* p = selected_installed();
@@ -1206,6 +1244,8 @@ void update_details() {
 
     const nm::MarketEntry* me = find_market_entry(p->id);
     SetWindowTextW(g->title_lbl, w(p->name).c_str());
+    if (p->type == "theme")
+      g->detail_badges.push_back(installed_status_badge(*p));
     g->detail_badges.push_back(
         make_status_badge(g->pal, w(installed_type_label(p->type)), 0));
     if (!p->version.empty()) {
@@ -1219,7 +1259,8 @@ void update_details() {
     } else {
       g->detail_badges.push_back(make_status_badge(g->pal, L"用户安装", 1));
     }
-    g->detail_badges.push_back(installed_status_badge(*p));
+    if (p->type != "theme")
+      g->detail_badges.push_back(installed_status_badge(*p));
 
     g->desc_text = w(p->description);
     SetWindowTextW(g->desc_lbl, g->desc_text.c_str());
@@ -1229,13 +1270,28 @@ void update_details() {
                         L"  ·  ID：" + w(p->id);
     if (!p->source.empty())
       meta += L"  ·  来源：" + w(p->source);
+    if (p->usable() && p->has_static_skin) {
+      const auto state = skin_component::inspect(nova_theme::renderer_path());
+      if (state == skin_component::State::Available) {
+        meta += L"\n未安装静态皮肤组件，当前仅使用基础样式。";
+        ShowWindow(g->btn_skin, SW_SHOW);
+        EnableWindow(g->btn_skin, !g->busy_task);
+      } else if (state == skin_component::State::Unavailable) {
+        meta +=
+            L"\n此处无法补装组件。可继续用基础样式，或在 Nova "
+            L"安装包中选装静态皮肤组件。";
+      }
+    }
     if (p->type == "model") {
       meta += L"\n体积：" + format_size(p->model_size_bytes);
       if (!p->model_eval.empty())
         meta += L"  ·  评测：" + w(p->model_eval);
     }
     const bool in_use = p->usable() && nova_store::in_use(*p, g->plugins, "");
-    if (in_use)
+    if (p->type == "theme" && p->usable())
+      meta += in_use ? L"\n正在生效。停用后将恢复默认选择。"
+                     : L"\n启用后可在「Nova 星语 设置 → 外观」中预览和应用。";
+    else if (in_use)
       meta += L"\n当前正在使用该方案，如需停用请先在「Nova 星语 设置 → 输入方式」中切换到其他方案。";
     const bool superseded = p->type == "algebra" && nova::fuzzy_superseded(p->id);
     if (superseded)
@@ -1251,7 +1307,7 @@ void update_details() {
     if (!p->usable()) {
       SetWindowTextW(g->btn_primary, L"不可用");
       EnableWindow(g->btn_primary, FALSE);
-    } else if (in_use) {
+    } else if (in_use && p->type != "theme") {
       SetWindowTextW(g->btn_primary, L"使用中");
       EnableWindow(g->btn_primary, FALSE);
     } else if (superseded) {
@@ -1297,7 +1353,11 @@ void update_details() {
 
     rebuild_setting_ctrls(p);
 
-    const std::string& rdoc = !p->readme.empty() ? p->readme : (me ? me->readme : "");
+    std::string rdoc = !p->readme.empty() ? p->readme : (me ? me->readme : "");
+    if (p->type == "theme") {
+      auto png = nova_store::read_theme_preview(*p);
+      rdoc = nova_plugins_app::theme_readme(rdoc, g->picture.load(png));
+    }
     if (rdoc.empty()) {
       SetWindowTextW(g->readme_edit, L"该插件未提供说明文档（README.md）。");
     } else {
@@ -1341,13 +1401,19 @@ void update_details() {
 
   const np::Plugin* inst = find_installed_plugin(e->id);
   SetWindowTextW(g->title_lbl, w(e->name).c_str());
+  if (e->type == "theme") {
+    if (auto b = market_status_badge(*e))
+      g->detail_badges.push_back(*b);
+  }
   g->detail_badges.push_back(make_status_badge(g->pal, w(e->type_name()), 0));
   if (!e->version.empty())
     g->detail_badges.push_back(make_status_badge(g->pal, L"v" + w(e->version), 0));
   if (e->size > 0)
     g->detail_badges.push_back(make_status_badge(g->pal, format_size(e->size), 0));
-  if (auto b = market_status_badge(*e))
-    g->detail_badges.push_back(*b);
+  if (e->type != "theme") {
+    if (auto b = market_status_badge(*e))
+      g->detail_badges.push_back(*b);
+  }
 
   g->desc_text = w(e->description);
   SetWindowTextW(g->desc_lbl, g->desc_text.c_str());
@@ -1393,11 +1459,22 @@ void update_details() {
   ShowWindow(g->btn_homepage, SW_SHOW);
   EnableWindow(g->btn_homepage, is_http_url(e->homepage) ? TRUE : FALSE);
 
-  if (e->readme.empty()) {
-    SetWindowTextW(g->readme_edit, normalize_crlf(e->description).c_str());
-  } else {
-    SetWindowTextW(g->readme_edit, normalize_crlf(e->readme).c_str());
+  std::string rdoc = e->readme.empty() ? e->description : e->readme;
+  if (e->type == "theme") {
+    auto& preview = g->market_preview;
+    if (!preview.id.empty() && preview.id == e->id &&
+        preview.sha256 == e->sha256) {
+      if (!preview.readme.empty())
+        rdoc = preview.readme;
+      rdoc = nova_plugins_app::theme_readme(rdoc, g->picture.load(preview.png));
+    } else {
+      ShowWindow(g->btn_preview, SW_SHOW);
+      EnableWindow(g->btn_preview, !g->busy_task);
+      rdoc = u8"点击「下载预览」可查看包内效果图，不会安装主题。\n\n" +
+             nova_plugins_app::theme_readme(rdoc, true);
+    }
   }
+  SetWindowTextW(g->readme_edit, normalize_crlf(rdoc).c_str());
   layout();
 }
 
@@ -1620,15 +1697,16 @@ bool confirm_model_risk(const std::string& name,
                      MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
 }
 
-void start_market_install_impl(const nm::MarketEntry& entry,
-                               bool skip_model_confirm) {
+enum class MarketAction { Install, BatchUpdate, Preview };
+
+void start_market_task(const nm::MarketEntry& entry, MarketAction action) {
   if (!g)
     return;
   if (g->busy_task) {
     set_status(L"当前有安装或导入任务正在进行，请稍候。", true);
     return;
   }
-  if (!skip_model_confirm && entry.type == "model") {
+  if (action == MarketAction::Install && entry.type == "model") {
     if (!confirm_model_risk(entry.name, entry.author, entry.license, entry.size))
       return;
   }
@@ -1650,21 +1728,48 @@ void start_market_install_impl(const nm::MarketEntry& entry,
   HWND hwnd = g->hwnd;
   const nm::MarketEntry copy = entry;
   const std::string base = g->succeeded_base;
-  g->task_worker = std::thread([hwnd, copy, base] {
-    auto* outcome = new nm::InstallOutcome(nm::DownloadAndInstall(
-        copy, base,
-        [hwnd](uint64_t, uint64_t, const std::wstring& txt) {
-          auto* heap_txt = new std::wstring(txt);
-          if (!PostMessageW(hwnd, WM_NOVA_TASK_PROGRESS, 0, reinterpret_cast<LPARAM>(heap_txt)))
-            delete heap_txt;
-        }));
+  g->task_worker = std::thread([hwnd, copy, base, action] {
+    auto progress = [hwnd](uint64_t, uint64_t, const std::wstring& txt) {
+      auto* heap_txt = new std::wstring(txt);
+      if (!PostMessageW(hwnd, WM_NOVA_TASK_PROGRESS, 0,
+                        reinterpret_cast<LPARAM>(heap_txt)))
+        delete heap_txt;
+    };
+    if (action == MarketAction::Preview) {
+      auto* preview =
+          new nm::ThemePreview(nm::DownloadThemePreview(copy, base, progress));
+      if (!PostMessageW(hwnd, WM_NOVA_MARKET_PREVIEW, 0,
+                        reinterpret_cast<LPARAM>(preview)))
+        delete preview;
+      return;
+    }
+    auto* outcome =
+        new nm::InstallOutcome(nm::DownloadAndInstall(copy, base, progress));
     if (!PostMessageW(hwnd, WM_NOVA_MARKET_INSTALLED, 0, reinterpret_cast<LPARAM>(outcome)))
       delete outcome;
   });
 }
 
 void start_market_install(const nm::MarketEntry& entry) {
-  start_market_install_impl(entry, false);
+  start_market_task(entry, MarketAction::Install);
+}
+
+void finish_market_preview(nm::ThemePreview* raw) {
+  std::unique_ptr<nm::ThemePreview> result(raw);
+  if (g->task_worker.joinable())
+    g->task_worker.join();
+  g->busy_task = false;
+  sync_toolbar_busy_state();
+  if (!result->error.empty()) {
+    set_status(result->error, true);
+  } else {
+    // 用户可能已切换条目或刷新索引。只保留最近一包，显示时匹配 ID 和包摘要。
+    g->market_preview = std::move(*result);
+    set_status(g->market_preview.png.empty() ? L"主题未附可用效果图，未安装。"
+                                             : L"已下载主题预览，未安装。",
+               false);
+  }
+  update_details();
 }
 
 void start_update_all() {
@@ -1675,12 +1780,46 @@ void start_update_all() {
     return;
   g->batch_queue = std::move(list);
   g->batch_total = g->batch_queue.size();
+  g->batch_has_skin = false;
   g->batch_done = 0;
   g->batch_ok = 0;
   g->batch_failures.clear();
   const nm::MarketEntry next = g->batch_queue.front();
   g->batch_queue.erase(g->batch_queue.begin());
-  start_market_install_impl(next, true);
+  start_market_task(next, MarketAction::BatchUpdate);
+}
+
+void offer_skin_component() {
+  if (g->busy_task)
+    return;
+  const auto state = skin_component::inspect(nova_theme::renderer_path());
+  if (state == skin_component::State::Installed)
+    return;
+  g->busy_task = true;
+  if (state == skin_component::State::Unavailable) {
+    MessageBoxW(g->hwnd,
+                L"当前安装目录无法补装静态皮肤组件，主题仍可使用基础样式。\n"
+                L"如需显示图片，请使用带该组件的 Nova 安装包并勾选安装。",
+                L"Nova 静态皮肤", MB_OK | MB_ICONINFORMATION);
+  } else if (MessageBoxW(g->hwnd,
+                         L"此主题需要静态皮肤组件才能显示图片。现在从本机 Nova "
+                         L"安装目录补装吗？\n\n"
+                         L"无需联网，Windows "
+                         L"可能会请求管理员权限。选择「否」可继续用基础样式，"
+                         L"稍后可在「已安装」的主题详情中补装。",
+                         L"Nova 静态皮肤",
+                         MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES) {
+    if (skin_component::install(g->hwnd)) {
+      nova_theme::notify_change(g->hwnd);
+      notify_server();
+    } else {
+      MessageBoxW(g->hwnd,
+                  L"未完成补装，主题仍可使用基础样式。可在主题详情中重试。",
+                  L"Nova 静态皮肤", MB_OK | MB_ICONINFORMATION);
+    }
+  }
+  g->busy_task = false;
+  update_details();
 }
 
 void finish_market_install(nm::InstallOutcome* raw) {
@@ -1693,13 +1832,14 @@ void finish_market_install(nm::InstallOutcome* raw) {
     ++g->batch_done;
     if (r->ok) {
       ++g->batch_ok;
+      g->batch_has_skin |= r->plugin.usable() && r->plugin.has_static_skin;
     } else {
       g->batch_failures.push_back(r->message);
     }
     if (!g->batch_queue.empty()) {
       const nm::MarketEntry next = g->batch_queue.front();
       g->batch_queue.erase(g->batch_queue.begin());
-      start_market_install_impl(next, true);
+      start_market_task(next, MarketAction::BatchUpdate);
       return;
     }
     const size_t ok_cnt = g->batch_ok;
@@ -1718,6 +1858,8 @@ void finish_market_install(nm::InstallOutcome* raw) {
                      L" 个，失败 " + std::to_wstring(fail_cnt) + L" 个。",
                  true);
     }
+    if (g->batch_has_skin)
+      offer_skin_component();
     return;
   }
 
@@ -1729,15 +1871,57 @@ void finish_market_install(nm::InstallOutcome* raw) {
   }
   const std::string keep = (g->mode == ViewMode::kInstalled) ? r->installed_id : "";
   refresh_installed_data(keep);
+  if (r->plugin.usable() && r->plugin.has_static_skin)
+    offer_skin_component();
 }
 
-void run_local_import_worker(const std::wstring& path) {
+INT_PTR CALLBACK theme_import_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_INITDIALOG) {
+    auto& req = *reinterpret_cast<LocalConfirm*>(lp);
+    SetWindowLongPtrW(hwnd, DWLP_USER, lp);
+    auto& preview = req.preview;
+    std::wstring summary = L"「" + w(preview.name) + L"」  ·  " + w(preview.id);
+    if (const auto* old = find_installed_plugin(preview.id);
+        old && !old->builtin)
+      summary += L"\n导入时会替换已安装的同 ID 主题。";
+    else if (!preview.author.empty())
+      summary += L"\n" + w(preview.author);
+    SetDlgItemTextW(hwnd, IDC_THEME_SUMMARY, summary.c_str());
+    const auto doc = nova_plugins_app::theme_readme(
+        preview.readme, req.picture.load(preview.preview_png));
+    SetDlgItemTextW(
+        hwnd, IDC_THEME_README,
+        doc.empty() ? L"该主题未提供说明文档。" : normalize_crlf(doc).c_str());
+    return TRUE;
+  }
+  if (msg == WM_DRAWITEM && wp == IDC_THEME_PICTURE) {
+    const auto* req =
+        reinterpret_cast<LocalConfirm*>(GetWindowLongPtrW(hwnd, DWLP_USER));
+    auto& item = *reinterpret_cast<DRAWITEMSTRUCT*>(lp);
+    FillRect(item.hDC, &item.rcItem, GetSysColorBrush(COLOR_WINDOW));
+    if (req && req->picture) {
+      req->picture.draw(item.hDC, item.rcItem);
+    } else {
+      DrawTextW(item.hDC, L"该主题未附可用的预览图。", -1, &item.rcItem,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+    return TRUE;
+  }
+  if (msg == WM_COMMAND && (LOWORD(wp) == IDOK || LOWORD(wp) == IDCANCEL)) {
+    EndDialog(hwnd, LOWORD(wp));
+    return TRUE;
+  }
+  return FALSE;
+}
+
+void run_local_import_worker(const std::wstring& path,
+                             const std::string& manifest_sha256) {
   if (g->task_worker.joinable())
     g->task_worker.join();
   HWND hwnd = g->hwnd;
-  g->task_worker = std::thread([hwnd, path] {
+  g->task_worker = std::thread([hwnd, path, manifest_sha256] {
     auto* outcome = new nova_store::ImportOutcome(
-        nova_store::import_plugin(fs::path(path)));
+        nova_store::import_plugin(fs::path(path), manifest_sha256));
     if (!PostMessageW(hwnd, WM_NOVA_LOCAL_IMPORTED, 0, reinterpret_cast<LPARAM>(outcome)))
       delete outcome;
   });
@@ -1759,35 +1943,51 @@ void start_local_import(const std::wstring& path) {
     g->task_worker.join();
   HWND hwnd = g->hwnd;
   g->task_worker = std::thread([hwnd, path] {
-    const auto preview = nova_store::inspect_plugin(fs::path(path));
-    if (preview.is_model) {
-      auto* req = new LocalModelConfirm{path, preview};
-      if (!PostMessageW(hwnd, WM_NOVA_MODEL_CONFIRM, 0, reinterpret_cast<LPARAM>(req)))
+    auto preview = nova_store::inspect_plugin(fs::path(path));
+    if (preview.is_model || preview.is_theme) {
+      auto* req = new LocalConfirm{path, std::move(preview)};
+      if (!PostMessageW(hwnd, WM_NOVA_LOCAL_CONFIRM, 0,
+                        reinterpret_cast<LPARAM>(req)))
         delete req;
       return;
     }
-    auto* outcome = new nova_store::ImportOutcome(
-        nova_store::import_plugin(fs::path(path)));
+    auto* outcome = new nova_store::ImportOutcome();
+    if (!preview.is_raw_dict && preview.manifest_sha256.empty()) {
+      outcome->message =
+          L"无法预检插件清单，请检查文件或解压后选择 manifest.yaml。";
+    } else {
+      *outcome =
+          nova_store::import_plugin(fs::path(path), preview.manifest_sha256);
+    }
     if (!PostMessageW(hwnd, WM_NOVA_LOCAL_IMPORTED, 0, reinterpret_cast<LPARAM>(outcome)))
       delete outcome;
   });
 }
 
-void handle_local_model_confirm(LocalModelConfirm* raw) {
-  std::unique_ptr<LocalModelConfirm> req(raw);
+void handle_local_confirm(LocalConfirm* raw) {
+  std::unique_ptr<LocalConfirm> req(raw);
   if (g->task_worker.joinable())
     g->task_worker.join();
 
   const auto& p = req->preview;
-  if (!confirm_model_risk(p.name, p.author, p.license, p.model_size_bytes)) {
+  const auto result =
+      p.is_theme
+          ? DialogBoxParamW(
+                GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_THEME_IMPORT),
+                g->hwnd, theme_import_proc, reinterpret_cast<LPARAM>(req.get()))
+          : (confirm_model_risk(p.name, p.author, p.license, p.model_size_bytes)
+                 ? IDOK
+                 : IDCANCEL);
+  if (result != IDOK) {
     g->busy_task = false;
     sync_toolbar_busy_state();
     update_details();
-    set_status(L"已取消导入语言模型插件。", false);
+    set_status(result == -1 ? L"无法打开预览，未导入主题。" : L"已取消导入。",
+               result == -1);
     return;
   }
-  set_status(L"正在校验并导入语言模型插件…", false);
-  run_local_import_worker(req->path);
+  set_status(L"正在校验并导入插件…", false);
+  run_local_import_worker(req->path, p.manifest_sha256);
 }
 
 void finish_local_import(nova_store::ImportOutcome* raw) {
@@ -1814,6 +2014,8 @@ void finish_local_import(nova_store::ImportOutcome* raw) {
   g->last_plugins_gen = nova::plugins_gen();
   g->plugins = nova_store::scan();
   switch_mode(ViewMode::kInstalled, r->plugin.id);
+  if (r->plugin.usable() && r->plugin.has_static_skin)
+    offer_skin_component();
 }
 
 void choose_local_file() {
@@ -1840,7 +2042,7 @@ void toggle_selected_installed() {
   const np::Plugin p = *sel;
   if (p.type == "algebra" && nova::fuzzy_superseded(p.id))
     return;
-  if (nova_store::in_use(p, g->plugins, "")) {
+  if (p.type != "theme" && nova_store::in_use(p, g->plugins, "")) {
     set_status(L"「" + w(p.name) + L"」当前正在使用，请先在设置页切换其他方案后再停用。", true);
     return;
   }
@@ -1856,6 +2058,11 @@ void toggle_selected_installed() {
   if (p.type == "model") {
     set_status(next_on ? (L"已启用语言模型「" + w(p.name) + L"」，立即生效。")
                        : (L"已停用语言模型「" + w(p.name) + L"」，已切回默认模型。"),
+               false);
+  } else if (p.type == "theme") {
+    set_status(next_on ? L"已启用「" + w(p.name) +
+                             L"」，可在「设置 → 外观」中预览和应用。"
+                       : L"已停用「" + w(p.name) + L"」。",
                false);
   } else if (p.type == "shuangpin" || p.type == "table" || p.type == "aux") {
     set_status((next_on ? L"已启用「" : L"已停用「") + w(p.name) + L"」" +
@@ -1873,8 +2080,9 @@ void uninstall_selected() {
     return;
   const np::Plugin p = *sel;
   const std::wstring hint =
-      p.overrides
-          ? L"卸载后将自动恢复同名的内置方案。"
+      p.overrides ? L"卸载后将自动恢复同名的内置方案。"
+      : p.type == "theme"
+          ? L"使用这套主题的位置将恢复默认选择，其他主题不受影响。"
           : (p.type == "model"
                  ? L"若该语言模型正在启用，卸载后将自动切回默认语言模型。"
                  : L"若当前正在使用该方案，卸载后将切回自然码双拼。");
@@ -2170,6 +2378,9 @@ void draw_list_item(const DRAWITEMSTRUCT* dis) {
       std::wstring ver = p.version.empty() ? L"" : (L"v" + w(p.version));
       std::wstring src = p.builtin ? L"内置" : (p.overrides ? L"覆盖内置" : L"用户安装");
       subtitle = ver.empty() ? src : (ver + L" · " + src);
+      if (p.type == "theme")
+        subtitle =
+            (p.has_static_skin ? L"静态皮肤 · " : L"基础主题 · ") + w(p.id);
       if (!p.description.empty())
         subtitle += L" · " + w(p.description);
     } else if (row.kind == ListRow::Kind::kMarket && row.index < g->registry.plugins.size()) {
@@ -2327,6 +2538,7 @@ void paint_main_window(HWND hwnd) {
       g->readme_frame_rect.bottom > g->readme_frame_rect.top) {
     fill_round_rect(dc, g->readme_frame_rect, g->px(8), g->pal.card_bg,
                     g->pal.divider, true);
+    g->picture.draw(dc, g->picture_rect);
   }
 
   EndPaint(hwnd, &ps);
@@ -2442,10 +2654,11 @@ void apply_fonts_to_all() {
     return;
   const HWND normal_ctrls[] = {
       g->mode_installed_btn, g->mode_market_btn, g->category_combo,
-      g->search_edit, g->update_all_btn, g->refresh_btn, g->source_btn,
-      g->import_btn,
-      g->list_box, g->desc_lbl, g->btn_primary, g->btn_update, g->btn_open_dir,
-      g->btn_homepage, g->btn_uninstall, g->readme_edit};
+      g->search_edit,        g->update_all_btn,  g->refresh_btn,
+      g->source_btn,         g->import_btn,      g->list_box,
+      g->desc_lbl,           g->btn_primary,     g->btn_update,
+      g->btn_open_dir,       g->btn_homepage,    g->btn_uninstall,
+      g->btn_skin,           g->btn_preview,     g->readme_edit};
   for (HWND c : normal_ctrls) {
     if (c)
       SendMessageW(c, WM_SETFONT, (WPARAM)g->font, TRUE);
@@ -2535,6 +2748,12 @@ void build_controls() {
   g->btn_update = create_ctrl(L"BUTTON", L"更新",
                               BS_PUSHBUTTON | WS_TABSTOP, IDC_BTN_UPDATE);
   ShowWindow(g->btn_update, SW_HIDE);
+  g->btn_skin = create_ctrl(L"BUTTON", L"补装皮肤组件",
+                            BS_PUSHBUTTON | WS_TABSTOP, IDC_BTN_SKIN);
+  ShowWindow(g->btn_skin, SW_HIDE);
+  g->btn_preview = create_ctrl(L"BUTTON", L"下载预览",
+                               BS_PUSHBUTTON | WS_TABSTOP, IDC_BTN_PREVIEW);
+  ShowWindow(g->btn_preview, SW_HIDE);
   g->btn_open_dir = create_ctrl(L"BUTTON", L"打开目录",
                                 BS_PUSHBUTTON | WS_TABSTOP, IDC_BTN_OPEN_DIR);
   g->btn_homepage = create_ctrl(L"BUTTON", L"项目主页",
@@ -2599,9 +2818,19 @@ LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       }
       break;
     }
+    case nova_theme::kThemeChanged:
+      if (g && g->list_box) {
+        InvalidateRect(g->list_box, NULL, FALSE);
+        const auto* p = selected_installed();
+        const auto* e = selected_market();
+        if ((p && p->type == "theme") || (e && e->type == "theme"))
+          update_details();
+      }
+      return 0;
     case WM_SETTINGCHANGE: {
       if (g && lp && wcscmp(reinterpret_cast<const wchar_t*>(lp), L"ImmersiveColorSet") == 0) {
         apply_theme();
+        InvalidateRect(g->list_box, NULL, FALSE);
         update_details();
       }
       break;
@@ -2756,6 +2985,14 @@ LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           if (const nm::MarketEntry* me = find_market_entry(p->id))
             start_market_install(*me);
         }
+      } else if (id == IDC_BTN_SKIN) {
+        const auto* p = selected_installed();
+        if (p && p->usable() && p->has_static_skin)
+          offer_skin_component();
+      } else if (id == IDC_BTN_PREVIEW) {
+        const auto* entry = selected_market();
+        if (entry && entry->type == "theme")
+          start_market_task(*entry, MarketAction::Preview);
       } else if (id == IDC_BTN_OPEN_DIR) {
         if (const np::Plugin* p = selected_installed()) {
           if (!p->dir.empty()) {
@@ -2807,8 +3044,11 @@ LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_NOVA_MARKET_INSTALLED:
       finish_market_install(reinterpret_cast<nm::InstallOutcome*>(lp));
       return 0;
-    case WM_NOVA_MODEL_CONFIRM:
-      handle_local_model_confirm(reinterpret_cast<LocalModelConfirm*>(lp));
+    case WM_NOVA_MARKET_PREVIEW:
+      finish_market_preview(reinterpret_cast<nm::ThemePreview*>(lp));
+      return 0;
+    case WM_NOVA_LOCAL_CONFIRM:
+      handle_local_confirm(reinterpret_cast<LocalConfirm*>(lp));
       return 0;
     case WM_NOVA_LOCAL_IMPORTED:
       finish_local_import(reinterpret_cast<nova_store::ImportOutcome*>(lp));
@@ -3014,10 +3254,6 @@ int RunApp(const std::wstring& initial_import_path,
   }
 
   build_controls();
-  if (initial_tab == "market") {
-    g->mode = ViewMode::kMarket;
-    update_mode_buttons();
-  }
   if (!initial_category.empty()) {
     for (size_t i = 0; i < std::size(kCategories); ++i) {
       if (initial_category == kCategories[i].type) {
@@ -3025,8 +3261,11 @@ int RunApp(const std::wstring& initial_import_path,
         break;
       }
     }
-    rebuild_list(false);
   }
+  if (initial_tab == "market")
+    switch_mode(ViewMode::kMarket);
+  else if (!initial_category.empty())
+    populate_list();
   ShowWindow(g->hwnd, SW_SHOW);
   SetForegroundWindow(g->hwnd);
 

@@ -1,9 +1,12 @@
 #include "stdafx.h"
 #include "NovaThemeUI.h"
+#include "NovaThemeChoice.h"
 
+#include <NovaDpiCompat.h>
 #include <NovaOptions.h>
 #include <NovaPlugins.h>
 #include <NovaTheme.h>
+#include <NovaThemeChange.h>
 #include <WeaselUtility.h>
 #include <commctrl.h>
 #include <commdlg.h>
@@ -38,6 +41,9 @@ enum : int {
   IDC_THEME = 300,
   IDC_LIGHT = 301,
   IDC_DARK = 302,
+  IDC_APPLY = 303,
+  IDC_REVERT = 304,
+  IDC_PREVIEW_UP = 329,
   IDC_EDIT = 310,
   IDC_DUPLICATE = 311,
   IDC_REMOVE = 312,
@@ -94,11 +100,14 @@ std::vector<std::wstring> lines(const char* text) {
 // ---- 主题列表 ----
 
 struct Entry {
-  std::wstring id, name;
+  std::wstring id, name, label;
+  fs::path path;
   std::wstring plugin_path;
+  bool static_skin = false;
   bool dark = true;
   bool user = false;
   bool overrides_builtin = false;
+  Choice choice() const { return {id, plugin_path}; }
 };
 
 std::vector<Entry> scan(bool with_user) {
@@ -115,6 +124,9 @@ std::vector<Entry> scan(bool with_user) {
     for (int i = 0; entries && i < count; ++i) {
       Entry e;
       e.id = nova_theme::wide(entries[i].id);
+      if (e.id == nova_theme::kAuto || !nova_theme::valid_theme_id(e.id))
+        continue;
+      e.path = nova_theme::wide(entries[i].path);
       e.name = nova_theme::wide(entries[i].name);
       if (e.name.empty())
         e.name = e.id;
@@ -132,7 +144,6 @@ std::vector<Entry> scan(bool with_user) {
     std::map<std::string, bool> enabled_map;
     for (const auto& kv : nova::plugin_choices())
       enabled_map[wtou8(kv.first)] = kv.second;
-    std::map<std::wstring, std::wstring> valid_plugin_paths;
     const auto builtin = WeaselSharedDataPath() / L"plugins";
     const auto user_plugins = WeaselUserDataPath() / L"plugins";
     for (const auto& p :
@@ -141,7 +152,7 @@ std::vector<Entry> scan(bool with_user) {
           !nova_plugins::is_enabled(enabled_map, p.id, p.builtin, p.type))
         continue;
       const std::wstring id = nova_theme::wide(p.id.c_str());
-      if (seen.count(id))
+      if (id == nova_theme::kAuto || seen.count(id))
         continue;
       const fs::path yaml = p.dir / L"theme.yaml";
       NovaUITheme* t = nova_ui_theme_load(nova_theme::utf8(yaml).c_str());
@@ -155,14 +166,14 @@ std::vector<Entry> scan(bool with_user) {
       if (e.name.empty())
         e.name = e.id;
       e.plugin_path = yaml.wstring();
+      e.path = yaml;
+      e.static_skin = p.has_static_skin;
       e.dark = is_dark(t);
       e.user = false;
       nova_ui_theme_free(t);
       out.push_back(e);
       seen.insert(id);
-      valid_plugin_paths[id] = e.plugin_path;
     }
-    nova_theme::sync_plugin_theme_paths(valid_plugin_paths);
   }
   return out;
 }
@@ -172,14 +183,24 @@ std::vector<Entry> list_themes() {
   for (const Entry& e : scan(false))
     builtin.insert(e.id);
   std::vector<Entry> all = scan(true);
-  for (Entry& e : all)
+  std::map<std::wstring, size_t> counts;
+  for (const auto& e : all)
+    ++counts[e.name];
+  for (Entry& e : all) {
     e.overrides_builtin = e.user && builtin.count(e.id);
+    e.label = e.name;
+    if (counts[e.name] > 1) {
+      if (!e.plugin_path.empty())
+        e.label += e.static_skin ? L" · 静态皮肤" : L" · 基础主题";
+      e.label += L"  (" + e.id + L")";
+    }
+  }
   return all;
 }
 
 // 用户目录里不和已有主题重名的编号。
 std::wstring free_id(const std::wstring& base) {
-  std::set<std::wstring> taken;
+  std::set<std::wstring> taken{nova_theme::kAuto};
   for (const Entry& e : list_themes())
     taken.insert(e.id);
   std::wstring id = base.empty() ? L"custom" : base;
@@ -248,21 +269,87 @@ Sample& sample() {
 
 struct Preview {
   nova_theme::ThemePtr theme;
+  fs::path theme_path;
   weasel::NovaRenderer tree, list;
+  bool upward = false;
   ComPtr<ID2D1HwndRenderTarget> rt;
-  int dpi = 96;
 };
 
 Preview* preview_of(HWND hwnd) {
   return reinterpret_cast<Preview*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
 }
 
-void set_preview_theme(HWND hwnd, nova_theme::ThemePtr theme) {
+void set_preview_theme(HWND hwnd,
+                       nova_theme::ThemePtr theme,
+                       const fs::path& path = {}) {
   Preview* p = preview_of(hwnd);
   if (!p)
     return;
+  // 只使用列表校验过的插件路径。和真实候选窗一样，主题解析有误时
+  // 保留基础样式；预览不查询当前生效主题或改动它的注册表路径。
+  const char* problems = theme ? nova_ui_theme_problems(theme.get()) : nullptr;
+  p->theme_path = problems && !*problems ? path : fs::path();
   p->theme = std::move(theme);
   InvalidateRect(hwnd, NULL, FALSE);
+}
+
+HRESULT draw_preview(HWND hwnd,
+                     Preview& p,
+                     ID2D1RenderTarget* rt,
+                     D2D1_SIZE_U size,
+                     double dpi_scale) {
+  weasel::NovaRenderer::Style style;
+  style.theme = p.theme ? p.theme : nova_theme::wrap(nullptr);
+  style.theme_path = p.theme_path;
+  style.skin_window = hwnd;
+  constexpr double pad = 10;
+  const double max_width = (std::max)(120., size.width / dpi_scale - 2 * pad);
+  const bool tree = p.tree.BuildContent(dwrite(), &sample().tree_content, style,
+                                        max_width, p.upward);
+  const bool list = p.list.BuildContent(dwrite(), &sample().list_content, style,
+                                        max_width, false);
+
+  rt->BeginDraw();
+  // 面板浮在别的应用上面，背景按主题的深浅给一个接近的底色。
+  const float bg = is_dark(style.theme.get()) ? 0.18f : 0.93f;
+  rt->Clear(D2D1::ColorF(bg, bg, bg, 1));
+
+  // 用包含装饰外扩的完整尺寸选排布和统一缩放比。两个样例都保留，
+  // 不能把第二个候选窗或框边裁掉。偏移用物理像素，缩放交给 Paint。
+  const double tw = tree ? p.tree.width() : 0, th = tree ? p.tree.height() : 0;
+  const double lw = list ? p.list.width() : 0, lh = list ? p.list.height() : 0;
+  const double gap = tree && list ? 14 : 0;
+  auto fit = [&](double w, double h) {
+    return (std::min)(
+        {dpi_scale, size.width / (w + 2 * pad), size.height / (h + 2 * pad)});
+  };
+  const double row_width = tw + gap + lw;
+  const double column_height = th + gap + lh;
+  const double across = fit(row_width, (std::max)(th, lh));
+  const double down = fit((std::max)(tw, lw), column_height);
+  const bool horizontal = across >= down;
+  const double scale = horizontal ? across : down;
+  double cursor = horizontal ? (size.width - row_width * scale) / 2
+                             : (size.height - column_height * scale) / 2;
+  auto paint = [&](weasel::NovaRenderer& panel) {
+    const double x =
+        horizontal ? cursor : (size.width - panel.width() * scale) / 2;
+    const double y =
+        horizontal ? (size.height - panel.height() * scale) / 2 : cursor;
+    cursor += ((horizontal ? panel.width() : panel.height()) + gap) * scale;
+    rt->SetTransform(D2D1::Matrix3x2F::Translation(float(std::round(x)),
+                                                   float(std::round(y))));
+    if (!panel.Paint(rt, float(scale), -1) && panel.has_skin()) {
+      panel.DisableSkin();
+      InvalidateRect(hwnd, NULL, FALSE);
+    }
+  };
+  if (tree)
+    paint(p.tree);
+  if (list)
+    paint(p.list);
+  rt->SetTransform(D2D1::Matrix3x2F::Identity());
+  return rt->EndDraw();
 }
 
 void paint_preview(HWND hwnd, Preview* p) {
@@ -271,44 +358,27 @@ void paint_preview(HWND hwnd, Preview* p) {
   RECT rc;
   GetClientRect(hwnd, &rc);
   const D2D1_SIZE_U size = D2D1::SizeU(rc.right, rc.bottom);
+  if (!size.width || !size.height) {
+    EndPaint(hwnd, &ps);
+    return;
+  }
+  if (p->rt && FAILED(p->rt->Resize(size)))
+    p->rt.Reset();
   if (!p->rt && d2d()) {
     d2d()->CreateHwndRenderTarget(D2D1::RenderTargetProperties(),
                                   D2D1::HwndRenderTargetProperties(hwnd, size),
                                   p->rt.GetAddressOf());
   }
   if (p->rt) {
-    p->rt->Resize(size);
-    const float scale = p->dpi / 96.0f;
-    const double width = rc.right / scale;
-    weasel::NovaRenderer::Style style;
-    style.theme = p->theme ? p->theme : nova_theme::wrap(nullptr);
-    const double pad = 14;
-    const double max_width = (std::max)(120.0, width - 2 * pad);
-    const bool ok_tree = p->tree.BuildContent(dwrite(), &sample().tree_content,
-                                              style, max_width, false);
-    const bool ok_list = p->list.BuildContent(dwrite(), &sample().list_content,
-                                              style, max_width, false);
-
-    p->rt->BeginDraw();
-    p->rt->SetTransform(D2D1::Matrix3x2F::Identity());
-    // 面板浮在别的应用上面，背景按主题的深浅给一个接近的底色。
-    const float bg = is_dark(style.theme.get()) ? 0.18f : 0.93f;
-    p->rt->Clear(D2D1::ColorF(bg, bg, bg, 1));
-    double y = pad;
-    if (ok_tree) {
-      p->rt->SetTransform(D2D1::Matrix3x2F::Translation((float)(pad * scale),
-                                                        (float)(y * scale)));
-      p->tree.Paint(p->rt.Get(), scale, -1);
-      y += p->tree.height() + 14;
-    }
-    if (ok_list) {
-      p->rt->SetTransform(D2D1::Matrix3x2F::Translation((float)(pad * scale),
-                                                        (float)(y * scale)));
-      p->list.Paint(p->rt.Get(), scale, -1);
-    }
-    p->rt->SetTransform(D2D1::Matrix3x2F::Identity());
-    if (p->rt->EndDraw() == D2DERR_RECREATE_TARGET)
+    UINT dx = 96, dy = 96;
+    const auto monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    nova_win::GetDpiForMonitorCompat(monitor, MDT_EFFECTIVE_DPI, &dx, &dy);
+    const auto hr =
+        draw_preview(hwnd, *p, p->rt.Get(), size, dy ? dy / 96. : 1.);
+    if (hr == D2DERR_RECREATE_TARGET) {
       p->rt.Reset();
+      InvalidateRect(hwnd, NULL, FALSE);
+    }
   }
   EndPaint(hwnd, &ps);
 }
@@ -317,11 +387,14 @@ LRESULT CALLBACK preview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   switch (msg) {
     case WM_NCCREATE: {
       auto* p = new Preview();
-      HDC dc = GetDC(NULL);
-      p->dpi = GetDeviceCaps(dc, LOGPIXELSY);
-      ReleaseDC(NULL, dc);
       SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)p);
       break;
+    }
+    case weasel::NovaRenderer::kSkinReady: {
+      Preview* p = preview_of(hwnd);
+      if (p && (p->tree.SkinReady() || p->list.SkinReady()))
+        InvalidateRect(hwnd, NULL, FALSE);
+      return 0;
     }
     case WM_ERASEBKGND:
       return 1;
@@ -580,8 +653,10 @@ void build_fields() {
     r.field = f;
     r.key = f.key;
     const int id = IDC_FIELD + i * 2;
-    m.make(L"STATIC", nova_theme::wide(f.label).c_str(), SS_LEFT, x, y + 3,
-           label_w, 20);
+    const auto label = r.key == "font/face"   ? L"中文字体"
+                       : r.key == "font/mono" ? L"英文字体"
+                                              : nova_theme::wide(f.label);
+    m.make(L"STATIC", label.c_str(), SS_LEFT, x, y + 3, label_w, 20);
     switch (f.kind) {
       case NOVA_THEME_NUMBER: {
         r.control =
@@ -622,7 +697,10 @@ void build_fields() {
       }
     }
     y += 30;
-    const std::wstring note = nova_theme::wide(f.note);
+    const std::wstring note =
+        r.key == "font/mono" ? L"英文、拼音与序号。留空沿用默认字体。"
+        : r.key == "font/face" ? L"中文与正文中的其他文字。留空使用系统字体。"
+                               : nova_theme::wide(f.note);
     if (!note.empty()) {
       const int h = text_height(e.fonts, note, control_w);
       HWND n = m.make(L"STATIC", note.c_str(), SS_LEFT | SS_NOPREFIX, control_x,
@@ -810,18 +888,8 @@ void save_editor() {
     MessageBoxW(e.hwnd, path.c_str(), L"存不了主题文件", MB_OK | MB_ICONERROR);
     return;
   }
-  nova_theme::clear_plugin_theme_path(e.id);
-  // 跟随系统时，存到和主题深浅对应的那一边；否则直接选用它。
-  if (nova_theme::selection() == nova_theme::kAuto) {
-    if (is_dark(e.theme.get()))
-      nova_theme::set_dark_id(e.id);
-    else
-      nova_theme::set_light_id(e.id);
-  } else {
-    nova_theme::set_selection(e.id);
-  }
   if (e.notify)
-    PostMessageW(e.notify, WM_NOVA_THEMES_CHANGED, 0, 0);
+    SendMessageW(e.notify, WM_NOVA_THEMES_CHANGED, 0, 0);
   close_editor();
 }
 
@@ -951,7 +1019,7 @@ void open_editor(HWND owner,
       m.make(L"STATIC", where.c_str(), SS_LEFT | SS_NOPREFIX, 0, 0, 10, 10);
   m.make(L"BUTTON", L"取消", BS_PUSHBUTTON | WS_TABSTOP, 0, 0, 10, 10,
          IDC_CANCEL);
-  m.make(L"BUTTON", L"存储并使用", BS_DEFPUSHBUTTON | WS_TABSTOP, 0, 0, 10, 10,
+  m.make(L"BUTTON", L"保存主题", BS_DEFPUSHBUTTON | WS_TABSTOP, 0, 0, 10, 10,
          IDC_SAVE);
 
   build_fields();
@@ -970,21 +1038,20 @@ struct Page {
   Fonts fonts;
   HWND theme = NULL, light = NULL, dark = NULL;
   HWND light_label = NULL, dark_label = NULL;
-  HWND preview = NULL;
-  HWND remove = NULL;
+  HWND preview = NULL, active = NULL, caption = NULL;
+  HWND apply = NULL, revert = NULL, edit = NULL, remove = NULL;
   HWND message = NULL;
   std::vector<Entry> entries;
-  std::vector<std::wstring> light_ids, dark_ids;  // 两个下拉框里的顺序
+  std::vector<std::wstring> light_ids, dark_ids;
+  Choices saved, draft;
+  bool preview_dark = false;
+  DWORD generation = 0;
 };
 
 Page g_page;
 
 std::wstring shown_id() {
-  const std::wstring sel = nova_theme::selection();
-  if (sel != nova_theme::kAuto)
-    return sel;
-  return nova_theme::system_dark() ? nova_theme::dark_id()
-                                   : nova_theme::light_id();
+  return g_page.draft.shown(g_page.preview_dark).id;
 }
 
 const Entry* entry_of(const std::wstring& id) {
@@ -994,75 +1061,195 @@ const Entry* entry_of(const std::wstring& id) {
   return nullptr;
 }
 
-std::wstring plugin_path_of(const std::wstring& id) {
-  const Entry* e = entry_of(id);
-  return e ? e->plugin_path : L"";
+void message(const std::wstring& text) {
+  SetWindowTextW(g_page.message, text.c_str());
 }
 
-// 一侧（浅色或深色）的下拉：同深浅的在前，其余在后。
+bool changed() {
+  const auto& p = g_page;
+  return !(p.draft.main == p.saved.main) ||
+         (p.draft.automatic() && (!(p.draft.light == p.saved.light) ||
+                                  !(p.draft.dark == p.saved.dark)));
+}
+
+nova_theme::ThemePtr read_theme(const Entry* e) {
+  return nova_theme::ThemePtr(
+      e ? nova_ui_theme_load(nova_theme::utf8(e->path).c_str()) : nullptr,
+      nova_theme::ThemeDeleter());
+}
+
+// 同深浅的主题排在前面。下拉框的选择只更新草稿，不写注册表。
 void fill_side(HWND combo,
                std::vector<std::wstring>* ids,
                bool dark,
                const std::wstring& current) {
   ComboBox_ResetContent(combo);
   ids->clear();
-  for (int pass = 0; pass < 2; ++pass)
-    for (const Entry& e : g_page.entries)
-      if ((e.dark == dark) == (pass == 0)) {
-        ComboBox_AddString(combo, e.name.c_str());
-        ids->push_back(e.id);
-      }
   int sel = -1;
-  for (size_t i = 0; i < ids->size(); ++i)
-    if ((*ids)[i] == current)
-      sel = (int)i;
+  for (int pass = 0; pass < 2; ++pass) {
+    for (const Entry& e : g_page.entries) {
+      if ((e.dark == dark) != (pass == 0))
+        continue;
+      if (e.id == current)
+        sel = (int)ids->size();
+      ComboBox_AddString(combo, e.label.c_str());
+      ids->push_back(e.id);
+    }
+  }
   ComboBox_SetCurSel(combo, sel);
 }
 
-void refresh_page() {
+void show_preview() {
   Page& p = g_page;
-  p.entries = list_themes();
-  const std::wstring sel = nova_theme::selection();
-  const std::wstring cur_light = nova_theme::light_id();
-  const std::wstring cur_dark = nova_theme::dark_id();
-  nova_theme::set_selection_path(
-      sel == nova_theme::kAuto ? L"" : plugin_path_of(sel));
-  nova_theme::set_light_path(plugin_path_of(cur_light));
-  nova_theme::set_dark_path(plugin_path_of(cur_dark));
-  ComboBox_ResetContent(p.theme);
-  ComboBox_AddString(p.theme, L"跟随系统");
-  int index = 0;
-  for (size_t i = 0; i < p.entries.size(); ++i) {
-    ComboBox_AddString(p.theme, p.entries[i].name.c_str());
-    if (p.entries[i].id == sel)
-      index = (int)i + 1;
-  }
-  ComboBox_SetCurSel(p.theme, index);
-  fill_side(p.light, &p.light_ids, false, cur_light);
-  fill_side(p.dark, &p.dark_ids, true, cur_dark);
-  const bool automatic = sel == nova_theme::kAuto;
-  EnableWindow(p.light, automatic);
-  EnableWindow(p.dark, automatic);
-  EnableWindow(p.light_label, automatic);
-  EnableWindow(p.dark_label, automatic);
-
-  const std::wstring id = shown_id();
-  const Entry* e = entry_of(id);
-  EnableWindow(p.remove, e && e->user);
+  const bool automatic = p.draft.automatic();
+  for (HWND c : {p.light, p.dark, p.light_label, p.dark_label})
+    EnableWindow(c, automatic);
+  const Entry* e = entry_of(shown_id());
+  auto theme = read_theme(e);
+  const bool valid = e && theme && e->choice() == p.draft.shown(p.preview_dark);
+  const bool dirty = changed();
+  EnableWindow(p.apply, dirty && valid);
+  EnableWindow(p.revert, dirty || (automatic && p.preview_dark !=
+                                                    nova_theme::system_dark()));
+  EnableWindow(p.edit, valid && e->plugin_path.empty());
+  EnableWindow(p.remove, valid && e->user);
   SetWindowTextW(p.remove, e && e->overrides_builtin ? L"恢复自带" : L"删除");
-  set_preview_theme(p.preview, nova_theme::load(id));
+  std::wstring caption =
+      automatic ? (p.preview_dark ? L"深色预览" : L"浅色预览") : L"候选窗预览";
+  if (dirty)
+    caption += L"  ·  尚未应用";
+  if (valid && e->static_skin) {
+    std::error_code ec;
+    if (!fs::is_regular_file(nova_theme::renderer_path(), ec))
+      caption += L"  ·  未安装图片组件，显示基础样式";
+  }
+  SetWindowTextW(p.caption, caption.c_str());
+  set_preview_theme(p.preview,
+                    valid ? std::move(theme) : nova_theme::wrap(nullptr),
+                    valid && e->static_skin ? e->path : fs::path());
+  if (!valid)
+    message(L"主题不可用，预览显示默认样式。请选择其他主题。");
 }
 
-void message(const std::wstring& text) {
-  SetWindowTextW(g_page.message, text.c_str());
+void show_choices() {
+  Page& p = g_page;
+  const auto* active = entry_of(nova_theme::current_id());
+  const bool matches =
+      active && nova_theme::paths_equal(active->path.native(),
+                                        nova_theme::current_path().native());
+  std::wstring status = L"当前生效    ";
+  if (p.saved.automatic())
+    status += nova_theme::system_dark() ? L"跟随系统 · 深色 · "
+                                        : L"跟随系统 · 浅色 · ";
+  status += matches ? active->label : L"默认样式";
+  SetWindowTextW(p.active, status.c_str());
+
+  ComboBox_ResetContent(p.theme);
+  ComboBox_AddString(p.theme, L"跟随系统");
+  int index = p.draft.automatic() ? 0 : -1;
+  for (const auto& e : p.entries) {
+    int row = ComboBox_AddString(p.theme, e.label.c_str());
+    if (e.id == p.draft.main.id)
+      index = row;
+  }
+  ComboBox_SetCurSel(p.theme, index);
+  fill_side(p.light, &p.light_ids, false, p.draft.light.id);
+  fill_side(p.dark, &p.dark_ids, true, p.draft.dark.id);
+  show_preview();
+}
+
+// When a plugin changes in the other window, keep unrelated pending edits.
+// Never transfer a pending selection to a different package with the same ID.
+void refresh_page(bool reset = false) {
+  Page& p = g_page;
+  p.generation = nova::plugins_gen();
+  p.entries = list_themes();
+  auto saved = Choices::read();
+  // Older settings can store only the verified plugin directory, or only
+  // the per-slot fallback. Match the resolver without rewriting either one.
+  for (Choice* c : {&saved.main, &saved.light, &saved.dark}) {
+    if (const auto* entry = entry_of(c->id)) {
+      const auto resolved = nova_theme::path_of(c->id);
+      if (nova_theme::paths_equal(resolved.native(), entry->path.native()))
+        *c = entry->choice();
+    }
+  }
+  bool lost = false;
+  auto sync = [&](Choice& draft, const Choice& old, const Choice& current) {
+    const Entry* entry = entry_of(draft.id);
+    if (reset || draft == old) {
+      draft = current;
+    } else if (draft.id != nova_theme::kAuto &&
+               (!entry || !(entry->choice() == draft))) {
+      lost = true;
+      draft = current;
+    }
+  };
+  sync(p.draft.main, p.saved.main, saved.main);
+  sync(p.draft.light, p.saved.light, saved.light);
+  sync(p.draft.dark, p.saved.dark, saved.dark);
+  p.saved = saved;
+  if (reset || lost || !changed())
+    p.preview_dark = nova_theme::system_dark();
+  message(lost ? L"待选主题已不可用，已取消该项预览。" : L"");
+  show_choices();
+}
+
+void apply_preview() {
+  Page& p = g_page;
+  if (!changed())
+    return;
+  // A theme may have been disabled, removed or replaced while the page was
+  // open.
+  const auto fresh = list_themes();
+  auto available = [&](const Choice& c) {
+    const auto* old = entry_of(c.id);
+    for (const auto& e : fresh)
+      if (old && e.choice() == c && e.path == old->path)
+        return bool(read_theme(&e));
+    return false;
+  };
+  if (p.draft.automatic()
+          ? (!available(p.draft.light) || !available(p.draft.dark))
+          : !available(p.draft.main)) {
+    refresh_page();
+    message(L"应用失败。主题已变更或不可用，请重新选择。");
+    return;
+  }
+  if (!apply_choices(p.draft)) {
+    message(L"应用失败。无法保存外观设置，已保留原主题。");
+    return;
+  }
+  nova_theme::notify_change(p.parent);
+  refresh_page(true);
+  message(L"已应用。");
+}
+
+void preview_saved(const std::wstring& id) {
+  refresh_page();
+  if (const auto* entry = entry_of(id)) {
+    auto& p = g_page;
+    if (p.draft.automatic())
+      (p.preview_dark ? p.draft.dark : p.draft.light) = entry->choice();
+    else
+      p.draft.main = entry->choice();
+    show_choices();
+    message(changed() ? L"已保存主题。点击「应用」切换外观。"
+                      : L"已保存主题。");
+  }
 }
 
 void edit_current(bool duplicate) {
   const std::wstring id = shown_id();
+  auto selected = read_theme(entry_of(id));
+  if (!selected)
+    return;
   nova_theme::ThemePtr theme =
-      nova_theme::wrap(nova_ui_theme_copy(nova_theme::load(id).get()));
+      nova_theme::wrap(nova_ui_theme_copy(selected.get()));
   std::wstring target = id;
-  if (duplicate) {
+  // Saving an edit under the live ID would immediately replace the theme on
+  // disk. Keep the original available until the user applies the new one.
+  if (duplicate || nova_theme::current_id() == id) {
     const std::wstring name = get(theme.get(), "name");
     nova_ui_theme_set(theme.get(), "name",
                       nova_theme::utf8(name + L" 副本").c_str());
@@ -1088,6 +1275,10 @@ void remove_current() {
     return;
   std::error_code ec;
   fs::remove(nova_theme::user_dir() / (entry.id + L".yaml"), ec);
+  if (ec) {
+    message(L"删除失败，无法移除主题文件。");
+    return;
+  }
   if (nova_theme::selection() == entry.id && !entry.overrides_builtin)
     nova_theme::set_selection(nova_theme::kAuto);
   if (!entry.overrides_builtin) {
@@ -1096,7 +1287,7 @@ void remove_current() {
     if (nova_theme::dark_id() == entry.id)
       nova_theme::set_dark_id(L"dark");
   }
-  message(L"");
+  nova_theme::notify_change(g_page.parent);
   refresh_page();
 }
 
@@ -1124,14 +1315,13 @@ void import_theme() {
     message(L"存不了主题文件：" + user_path(id).wstring());
     return;
   }
-  nova_theme::clear_plugin_theme_path(id);
-  nova_theme::set_selection(id);
+  preview_saved(id);
   const size_t skipped = lines(nova_ui_theme_problems(theme.get())).size();
-  std::wstring text = L"已导入「" + get(theme.get(), "name") + L"」并选用。";
+  std::wstring text =
+      L"已导入「" + get(theme.get(), "name") + L"」。点击「应用」切换外观。";
   if (skipped)
     text += L"跳过了 " + std::to_wstring(skipped) + L" 行不认识的设置。";
   message(text);
-  refresh_page();
 }
 
 void export_theme() {
@@ -1147,8 +1337,8 @@ void export_theme() {
   of.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
   if (!GetSaveFileNameW(&of))
     return;
-  nova_theme::ThemePtr theme = nova_theme::load(id);
-  message(save_theme(theme.get(), fs::path(file))
+  auto theme = read_theme(entry_of(id));
+  message(theme && save_theme(theme.get(), fs::path(file))
               ? L"已导出到 " + std::wstring(file) + L"。"
               : std::wstring(L"导出失败。"));
 }
@@ -1157,15 +1347,41 @@ void export_theme() {
 WNDPROC g_parent_proc = nullptr;
 
 LRESULT CALLBACK parent_hook(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-  if (msg == WM_NOVA_THEMES_CHANGED) {
-    message(L"已存储并选用。");
+  if (msg == WM_NOVA_THEMES_CHANGED && g_editor) {
+    preview_saved(g_editor->id);
+    nova_theme::notify_change(hwnd);
+    return 0;
+  }
+  if (msg == nova_theme::kThemeChanged) {
     refresh_page();
     return 0;
   }
+  if (msg == WM_ACTIVATE && LOWORD(wp) != WA_INACTIVE &&
+      g_page.generation != nova::plugins_gen())
+    refresh_page();
   if (msg == WM_SETTINGCHANGE && lp &&
       wcscmp((const wchar_t*)lp, L"ImmersiveColorSet") == 0) {
     // 系统换了深浅色，跟随系统时预览跟着换。
-    refresh_page();
+    g_page.preview_dark = nova_theme::system_dark();
+    show_choices();
+  }
+  if (msg == WM_NCDESTROY) {
+    auto old = g_parent_proc;
+    g_parent_proc = nullptr;
+    g_page = Page{};
+    return CallWindowProcW(old, hwnd, msg, wp, lp);
+  }
+  if (msg == WM_DPICHANGED) {
+    const auto result = CallWindowProcW(g_parent_proc, hwnd, msg, wp, lp);
+    auto& p = g_page;
+    p.fonts.normal = (HFONT)SendMessageW(p.theme, WM_GETFONT, 0, 0);
+    p.fonts.bold = (HFONT)SendMessageW(p.active, WM_GETFONT, 0, 0);
+    p.fonts.dpi = HIWORD(wp);
+    RECT r{};
+    GetWindowRect(p.theme, &r);
+    for (HWND c : {p.light, p.dark, p.theme})
+      SendMessageW(c, CB_SETDROPPEDWIDTH, r.right - r.left, 0);
+    return result;
   }
   return CallWindowProcW(g_parent_proc, hwnd, msg, wp, lp);
 }
@@ -1212,27 +1428,44 @@ void BuildPage(HWND parent,
     return h;
   };
 
-  keep(m.make(L"STATIC", L"主题", SS_LEFT, x, y + 4, 60, 20));
+  p.active = keep(m.make(L"STATIC", L"", SS_NOPREFIX | SS_ENDELLIPSIS, x, y, w,
+                         22, 0, true));
+  y += 34;
+  keep(m.make(L"STATIC", L"预览主题", SS_LEFT, x, y + 4, 60, 20));
   p.theme =
       keep(m.make(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-                  x + 64, y, 220, 300, IDC_THEME));
+                  x + 64, y, w - 64, 300, IDC_THEME));
   y += 34;
   p.light_label = keep(m.make(L"STATIC", L"浅色时", SS_LEFT, x, y + 4, 60, 20));
   p.light =
       keep(m.make(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-                  x + 64, y, 150, 300, IDC_LIGHT));
+                  x + 64, y, 188, 300, IDC_LIGHT));
   p.dark_label =
-      keep(m.make(L"STATIC", L"深色时", SS_LEFT, x + 230, y + 4, 60, 20));
+      keep(m.make(L"STATIC", L"深色时", SS_LEFT, x + 272, y + 4, 60, 20));
   p.dark =
       keep(m.make(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
-                  x + 294, y, 150, 300, IDC_DARK));
-  y += 36;
+                  x + 336, y, w - 336, 300, IDC_DARK));
+  for (HWND c : {p.light, p.dark, p.theme})
+    SendMessageW(c, CB_SETDROPPEDWIDTH, m.px(w), 0);
+  y += 40;
+  p.caption =
+      keep(m.make(L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, x, y, w - 120, 20));
+  keep(m.make(L"BUTTON", L"词块向上展开", BS_AUTOCHECKBOX | WS_TABSTOP,
+              x + w - 116, y, 116, 20, IDC_PREVIEW_UP));
+  y += 24;
   p.preview = keep(CreateWindowExW(0, kPreviewClass, L"", WS_CHILD | WS_VISIBLE,
-                                   m.px(x), m.px(y), m.px(w), m.px(196), parent,
+                                   m.px(x), m.px(y), m.px(w), m.px(288), parent,
                                    NULL, g_inst, NULL));
-  y += 204;
-  keep(m.make(L"BUTTON", L"编辑…", BS_PUSHBUTTON | WS_TABSTOP, x, y, 70, 28,
-              IDC_EDIT));
+  y += 300;
+  p.revert = keep(m.make(L"BUTTON", L"取消预览", BS_PUSHBUTTON | WS_TABSTOP,
+                         x + w - 196, y, 92, 30, IDC_REVERT));
+  p.apply = keep(m.make(L"BUTTON", L"应用", BS_PUSHBUTTON | WS_TABSTOP,
+                        x + w - 96, y, 96, 30, IDC_APPLY, true));
+  p.message =
+      keep(m.make(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, x, y, w - 204, 40));
+  y += 52;
+  p.edit = keep(m.make(L"BUTTON", L"编辑…", BS_PUSHBUTTON | WS_TABSTOP, x, y,
+                       70, 28, IDC_EDIT));
   keep(m.make(L"BUTTON", L"复制成新主题…", BS_PUSHBUTTON | WS_TABSTOP, x + 76,
               y, 112, 28, IDC_DUPLICATE));
   p.remove = keep(m.make(L"BUTTON", L"删除", BS_PUSHBUTTON | WS_TABSTOP,
@@ -1241,21 +1474,20 @@ void BuildPage(HWND parent,
               72, 28, IDC_IMPORT));
   keep(m.make(L"BUTTON", L"导出…", BS_PUSHBUTTON | WS_TABSTOP, x + w - 72, y,
               72, 28, IDC_EXPORT));
-  y += 34;
-  p.message = keep(m.make(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, x, y, w, 20));
-  y += 22;
+  y += 40;
   HWND about =
       keep(m.make(L"STATIC",
-                  L"主题包括颜色、字体、字号和形状。主题文件在设置文件夹的 "
-                  L"nova_themes 里，也可以直接用编辑器改。",
-                  SS_LEFT, x, y, w, 36));
+                  L"选择主题只会更新预览。点击「应用」后，候选窗才会切换。\r\n"
+                  L"点「编辑…」可选中英文字体。插件请在工坊修改，复制和导出仅保"
+                  L"留基础样式。",
+                  SS_LEFT, x, y, w, 48));
   if (hints)
     hints->push_back(about);
 
   if (!g_parent_proc)
     g_parent_proc =
         (WNDPROC)SetWindowLongPtrW(parent, GWLP_WNDPROC, (LONG_PTR)parent_hook);
-  refresh_page();
+  refresh_page(true);
 }
 
 bool OnCommand(HWND parent, WPARAM wp, LPARAM lp) {
@@ -1266,41 +1498,48 @@ bool OnCommand(HWND parent, WPARAM wp, LPARAM lp) {
     case IDC_THEME:
       if (code == CBN_SELCHANGE) {
         const int sel = ComboBox_GetCurSel(p.theme);
-        if (sel == 0) {
-          nova_theme::set_selection(nova_theme::kAuto);
-        } else if (sel > 0 && sel <= (int)p.entries.size()) {
-          const Entry& e = p.entries[sel - 1];
-          if (!e.plugin_path.empty())
-            nova_theme::set_plugin_theme_path(e.id, e.plugin_path);
-          nova_theme::set_selection(e.id, e.plugin_path);
-        }
+        if (sel == 0)
+          p.draft.main = {nova_theme::kAuto, L""};
+        else if (sel > 0 && sel <= (int)p.entries.size())
+          p.draft.main = p.entries[sel - 1].choice();
+        p.preview_dark = nova_theme::system_dark();
         message(L"");
-        refresh_page();
+        show_preview();
       }
       return true;
     case IDC_LIGHT:
     case IDC_DARK:
-      if (code == CBN_SELCHANGE) {
+      if (code == CBN_SELCHANGE && p.draft.automatic()) {
         const bool light = id == IDC_LIGHT;
         const auto& ids = light ? p.light_ids : p.dark_ids;
         const int sel = ComboBox_GetCurSel(light ? p.light : p.dark);
         if (sel >= 0 && sel < (int)ids.size()) {
-          const std::wstring& chosen = ids[sel];
-          const std::wstring ppath = plugin_path_of(chosen);
-          if (!ppath.empty())
-            nova_theme::set_plugin_theme_path(chosen, ppath);
-          if (light)
-            nova_theme::set_light_id(chosen, ppath);
-          else
-            nova_theme::set_dark_id(chosen, ppath);
+          if (const Entry* e = entry_of(ids[sel])) {
+            (light ? p.draft.light : p.draft.dark) = e->choice();
+            p.preview_dark = !light;
+            message(L"");
+            show_preview();
+          }
         }
-        refresh_page();
       }
       return true;
   }
   if (code != BN_CLICKED)
     return false;
   switch (id) {
+    case IDC_PREVIEW_UP:
+      if (auto* sample = preview_of(p.preview)) {
+        sample->upward =
+            IsDlgButtonChecked(parent, IDC_PREVIEW_UP) == BST_CHECKED;
+        InvalidateRect(p.preview, nullptr, FALSE);
+      }
+      return true;
+    case IDC_APPLY:
+      apply_preview();
+      return true;
+    case IDC_REVERT:
+      refresh_page(true);
+      return true;
     case IDC_EDIT:
       edit_current(false);
       return true;

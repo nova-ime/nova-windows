@@ -65,6 +65,11 @@ Var OldRoot
 Var SetupExit
 Var DeployExit
 Var FinishText
+!if /FileExists "NovaSkinRenderer.dll"
+!define NOVA_HAS_STATIC_SKINS
+Var SkinCheckbox
+Var InstallSkin
+!endif
 
 !define MUI_WELCOMEPAGE_TITLE "安装 Nova 星语 ${NOVA_VERSION}"
 !define MUI_WELCOMEPAGE_TEXT "Nova 星语是整句输入法，用一个小型语言模型从整句上下文里挑字。$\r$\n$\r$\n安装需要约 300 MB 空间。Nova 星语和小狼毫互不影响，可以同时装。从旧版 Nova 升级时，学到的词和设置会自动带过来。"
@@ -94,6 +99,20 @@ Function LogoffNow
 FunctionEnd
 
 Function .onInit
+  !ifdef NOVA_HAS_STATIC_SKINS
+    ; 新装默认不选。升级和静默安装沿用实际安装状态，含插件中心后补的组件。
+    StrCpy $InstallSkin ${BST_UNCHECKED}
+    ReadRegStr $0 HKLM "${WEASEL_KEY}" "WeaselRoot"
+    ${If} $0 == ""
+      SetRegView 64
+      ReadRegStr $0 HKLM "${WEASEL_KEY}" "WeaselRoot"
+      SetRegView 32
+    ${EndIf}
+    ${If} $0 != ""
+    ${AndIf} ${FileExists} "$0\NovaSkinRenderer.dll"
+      StrCpy $InstallSkin ${BST_CHECKED}
+    ${EndIf}
+  !endif
   ${IfNot} ${AtLeastWin10}
   ${OrIfNot} ${IsNativeAMD64}
     MessageBox MB_OK|MB_ICONSTOP "Nova 星语需要 64 位（x64）的 Windows 10 或更新的系统。"
@@ -154,10 +173,18 @@ Function LayoutPage
         ${NSD_Check} $RadioZrm
       ${EndIf}
   ${EndSelect}
+  !ifdef NOVA_HAS_STATIC_SKINS
+    ${NSD_CreateCheckbox} 10u 126u 100% 14u "安装静态皮肤组件（可选，稍后可在插件中心离线补装）"
+    Pop $SkinCheckbox
+    ${NSD_SetState} $SkinCheckbox $InstallSkin
+  !endif
   nsDialogs::Show
 FunctionEnd
 
 Function LayoutLeave
+  !ifdef NOVA_HAS_STATIC_SKINS
+    ${NSD_GetState} $SkinCheckbox $InstallSkin
+  !endif
   ${If} $RadioKeep != ""
     ${NSD_GetState} $RadioKeep $0
     ${If} $0 == ${BST_CHECKED}
@@ -287,7 +314,7 @@ FunctionEnd
 
 ; 原子替换二进制文件：若原文件仍被资源管理器（TSF DLL / DefaultIcon 图标缓存）或杀毒软件短暂占用，
 ; Windows 允许重命名已映射的 exe/dll；将其改名为 *.old 并登记重启删除，再把新版写入原路径。
-!macro SafeFile fname
+!macro RetireFile fname
   ${If} ${FileExists} "$INSTDIR\${fname}"
     Delete "$INSTDIR\${fname}"
     ${If} ${FileExists} "$INSTDIR\${fname}"
@@ -296,6 +323,10 @@ FunctionEnd
       Delete /REBOOTOK "$INSTDIR\${fname}.$0.old"
     ${EndIf}
   ${EndIf}
+!macroend
+
+!macro SafeFile fname
+  !insertmacro RetireFile "${fname}"
   File "${fname}"
 !macroend
 
@@ -341,6 +372,23 @@ Section "Nova"
   SetOverwrite on
   SetOutPath $INSTDIR
   Delete "$INSTDIR\*.old"
+  ; 同版重装先移走旧文件，避免降级或取消勾选后继续加载旧组件。
+  !insertmacro RetireFile "NovaSkinRenderer.dll"
+  !insertmacro RetireFile "components\NovaSkinRenderer.payload"
+  ${If} ${FileExists} "$INSTDIR\NovaSkinRenderer.dll"
+  ${OrIf} ${FileExists} "$INSTDIR\components\NovaSkinRenderer.payload"
+    MessageBox MB_OK|MB_ICONSTOP "旧版静态皮肤组件仍被占用，请注销后重新安装。" /SD IDOK
+    Abort
+  ${EndIf}
+  !ifdef NOVA_HAS_STATIC_SKINS
+    ${If} $InstallSkin == ${BST_CHECKED}
+      File "NovaSkinRenderer.dll"
+    ${Else}
+      SetOutPath "$INSTDIR\components"
+      File /oname=NovaSkinRenderer.payload "NovaSkinRenderer.dll"
+      SetOutPath "$INSTDIR"
+    ${EndIf}
+  !endif
   File "LICENSE.txt"
   File "start_service.bat"
   File "stop_service.bat"

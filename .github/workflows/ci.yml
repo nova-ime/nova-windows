@@ -47,7 +47,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: nova-ime/nova-macos
-          ref: nova
+          # Match the plugin schema of the Windows target branch.
+          ref: ${{ (github.base_ref == 'hook-api' || github.ref == 'refs/heads/hook-api') && 'hook-api' || 'nova' }}
           path: nova-macos
 
       - name: Checkout nova-plugins

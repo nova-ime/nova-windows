@@ -4,6 +4,7 @@
 #include <NovaOptions.h>
 #define NOVA_THEME_REGISTRY_ONLY
 #include <NovaTheme.h>
+#include <NovaThemeChange.h>
 #include <WeaselUtility.h>
 #include <algorithm>
 #include <vector>
@@ -54,6 +55,24 @@ bool is_enabled(const np::Plugin& p) {
   return np::is_enabled(choices_map(), p.id, p.builtin, p.type);
 }
 
+// Retire just this plugin. A regular theme with the same ID takes precedence,
+// and an unrelated automatic slot must survive the switch.
+static void forget_theme(const np::Plugin& p) {
+  const auto id = u8tow(p.id);
+  const auto resolved = nova_theme::path_of(id);
+  if (resolved.empty() ||
+      nova_theme::paths_equal(resolved.native(),
+                              (p.dir / L"theme.yaml").native())) {
+    if (nova_theme::light_id() == id)
+      nova_theme::set_light_id(L"light");
+    if (nova_theme::dark_id() == id)
+      nova_theme::set_dark_id(L"dark");
+    if (nova_theme::selection() == id)
+      nova_theme::set_selection(nova_theme::kAuto);
+  }
+  nova_theme::clear_plugin_theme_path(id);
+}
+
 static void sync_theme_plugin_path(const np::Plugin& p, bool on) {
   if (p.type != "theme")
     return;
@@ -66,7 +85,13 @@ static void sync_theme_plugin_path(const np::Plugin& p, bool on) {
       return;
     }
   }
-  nova_theme::clear_plugin_theme_path(wid);
+  forget_theme(p);
+}
+
+static void plugin_changed(const np::Plugin& p) {
+  nova::bump_plugins_gen();
+  if (p.type == "theme")
+    nova_theme::notify_change();
 }
 
 bool set_enabled(const np::Plugin& p,
@@ -75,7 +100,7 @@ bool set_enabled(const np::Plugin& p,
                  const std::string& building_aux) {
   if (!p.usable())
     return false;
-  if (!on && in_use(p, all, building_aux))
+  if (!on && p.type != "theme" && in_use(p, all, building_aux))
     return false;
   if (on && p.type == "model") {
     const auto map = choices_map();
@@ -88,8 +113,10 @@ bool set_enabled(const np::Plugin& p,
     }
   }
   nova::set_plugin_enabled(u8tow(p.id), on);
+  if (p.type == "theme" && is_enabled(p) != on)
+    return false;
   sync_theme_plugin_path(p, on);
-  nova::bump_plugins_gen();
+  plugin_changed(p);
   return true;
 }
 
@@ -128,6 +155,10 @@ bool in_use(const np::Plugin& p,
     return current_layout(all) == p.id;
   if (p.type == "aux")
     return current_aux(all) == p.id || building_aux == p.id;
+  if (p.type == "theme")
+    return nova_theme::current_id() == u8tow(p.id) && is_enabled(p) &&
+           nova_theme::paths_equal(nova_theme::current_path().native(),
+                                   (p.dir / L"theme.yaml").native());
   return false;
 }
 
@@ -136,7 +167,10 @@ bool in_use(const np::Plugin& p,
 namespace {
 
 // 跑一个命令行，收集标准输出。返回退出码，起不来时返回 -1。
-int run(const std::wstring& exe, const std::wstring& args, std::string* out) {
+int run(const std::wstring& exe,
+        const std::wstring& args,
+        std::string* out,
+        size_t limit = 4 * 1024 * 1024) {
   SECURITY_ATTRIBUTES sa = {sizeof(sa), NULL, TRUE};
   HANDLE read_end = NULL, write_end = NULL;
   if (!CreatePipe(&read_end, &write_end, &sa, 0))
@@ -161,15 +195,21 @@ int run(const std::wstring& exe, const std::wstring& args, std::string* out) {
   }
   char buf[4096];
   DWORD n = 0;
-  while (ReadFile(read_end, buf, sizeof(buf), &n, NULL) && n > 0)
+  bool overflow = false;
+  while (ReadFile(read_end, buf, sizeof(buf), &n, NULL) && n > 0) {
+    if (n > limit - out->size()) {
+      overflow = true;
+      break;
+    }
     out->append(buf, n);
+  }
   CloseHandle(read_end);
   WaitForSingleObject(pi.hProcess, 60000);
   DWORD code = 1;
   GetExitCodeProcess(pi.hProcess, &code);
   CloseHandle(pi.hProcess);
   CloseHandle(pi.hThread);
-  return (int)code;
+  return overflow ? -1 : (int)code;
 }
 
 std::wstring tar_exe() {
@@ -359,7 +399,40 @@ int64_t zip_entry_size(const fs::path& zip, const std::string& target_norm) {
   return 0;
 }
 
+// 预览不解包到磁盘，不打开 README 中指定的路径。目录方式下限制读取量，
+// 用同一文件句柄检查类型、大小并读取，拒绝重解析点。
+bool read_preview_file(const fs::path& path, size_t limit, std::string* data) {
+  HANDLE file =
+      CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                  OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  if (file == INVALID_HANDLE_VALUE)
+    return false;
+  BY_HANDLE_FILE_INFORMATION info{};
+  bool ok = GetFileInformationByHandle(file, &info) &&
+            !(info.dwFileAttributes &
+              (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) &&
+            !info.nFileSizeHigh && info.nFileSizeLow <= limit;
+  if (ok) {
+    data->resize(info.nFileSizeLow);
+    DWORD read = 0;
+    ok = ReadFile(file, data->data(), info.nFileSizeLow, &read, nullptr) &&
+         read == info.nFileSizeLow;
+  }
+  CloseHandle(file);
+  return ok;
+}
+
 }  // namespace
+
+std::string read_theme_preview(const np::Plugin& plugin) {
+  std::string png;
+  if (plugin.type != "theme" || !plugin.usable() ||
+      plugin.preview_sha256.empty() ||
+      !read_preview_file(plugin.dir / "preview.png", kPreviewMaxBytes, &png) ||
+      np::sha256(png) != plugin.preview_sha256)
+    return {};
+  return png;
+}
 
 ImportPreview inspect_plugin(const fs::path& chosen) {
   ImportPreview out;
@@ -369,19 +442,20 @@ ImportPreview inspect_plugin(const fs::path& chosen) {
   std::error_code ec;
   if (!fs::exists(source, ec))
     return out;
-  if (np::is_raw_dict_file(source))
+  if (np::is_raw_dict_file(source)) {
+    out.is_raw_dict = true;
     return out;
+  }
 
-  std::string manifest_text;
-  int64_t model_size = 0;
+  constexpr size_t kManifestMaxBytes = 1024 * 1024;
+  std::string manifest_text, archive_prefix;
+  const bool directory = fs::is_directory(source, ec);
 
-  if (fs::is_directory(source, ec)) {
-    if (!np::read_file(source / "manifest.yaml", &manifest_text) ||
+  if (directory) {
+    if (!read_preview_file(source / "manifest.yaml", kManifestMaxBytes,
+                           &manifest_text) ||
         !np::valid_utf8(manifest_text))
       return out;
-    const fs::path gguf = source / "model.gguf";
-    if (fs::is_regular_file(gguf, ec))
-      model_size = (int64_t)fs::file_size(gguf, ec);
   } else {
     const std::wstring tar = tar_exe();
     if (!fs::exists(tar, ec))
@@ -390,7 +464,6 @@ ImportPreview inspect_plugin(const fs::path& chosen) {
     if (run(tar, L"-tf " + quote(source), &listing) != 0)
       return out;
     std::string manifest_entry;
-    std::string prefix;
     std::set<std::string> top_dirs;
     std::vector<std::string> raw_entries;
     for (auto entry : np::split(listing, '\n')) {
@@ -415,7 +488,6 @@ ImportPreview inspect_plugin(const fs::path& chosen) {
       for (const auto& entry : raw_entries) {
         if (norm_zip_entry(entry) == wanted) {
           manifest_entry = entry;
-          prefix = only + "/";
           break;
         }
       }
@@ -426,29 +498,72 @@ ImportPreview inspect_plugin(const fs::path& chosen) {
     if (manifest_entry.find('"') != std::string::npos)
       return out;
     if (run(tar,
-            L"-xOf " + quote(source) + L" \"" + u8tow(manifest_entry) + L"\"",
-            &manifest_text) != 0 ||
+            L"-xOf " + quote(source) + L" -- \"" + u8tow(manifest_entry) +
+                L"\"",
+            &manifest_text, kManifestMaxBytes) != 0 ||
         !np::valid_utf8(manifest_text))
       return out;
-    model_size = zip_entry_size(source, prefix + "model.gguf");
-    if (model_size <= 0)
-      model_size = (int64_t)fs::file_size(source, ec);
+    archive_prefix =
+        manifest_entry.substr(0, manifest_entry.find_last_of("/\\") + 1);
   }
 
   std::vector<std::string> ignore;
   const np::Manifest m = np::parse_manifest(manifest_text, &ignore);
-  if (m.str("type") != "model")
+  out.manifest_sha256 = np::sha256(manifest_text);
+  out.is_model = m.str("type") == "model";
+  out.is_theme = m.str("type") == "theme";
+  if (!out.is_model && !out.is_theme)
     return out;
-  out.is_model = true;
   out.id = m.str("id");
   out.name = m.str("name", out.id);
   out.author = m.str("author");
   out.license = m.str("license");
-  out.model_size_bytes = model_size;
+  if (out.is_model) {
+    if (directory) {
+      const auto gguf = source / "model.gguf";
+      if (fs::is_regular_file(gguf, ec))
+        out.model_size_bytes = (int64_t)fs::file_size(gguf, ec);
+    } else {
+      out.model_size_bytes =
+          zip_entry_size(source, norm_zip_entry(archive_prefix + "model.gguf"));
+      if (out.model_size_bytes <= 0)
+        out.model_size_bytes = (int64_t)fs::file_size(source, ec);
+    }
+    return out;
+  }
+  const auto files = m.maps.find("files");
+  if (files == m.maps.end())
+    return out;
+  const auto read_verified = [&](const char* name,
+                                 size_t limit) -> std::string {
+    auto hash = files->second.find(name);
+    if (hash == files->second.end())
+      return {};
+    std::string data;
+    if (directory) {
+      if (!read_preview_file(source / name, limit, &data))
+        return {};
+    } else if (run(tar_exe(),
+                   L"-xOf " + quote(source) + L" -- \"" +
+                       u8tow(archive_prefix + name) + L"\"",
+                   &data, limit) != 0) {
+      return {};
+    }
+    if (np::sha256(data) != np::lower(hash->second))
+      return {};
+    return data;
+  };
+  out.readme = read_verified("README.md", np::Check::kReadmeMaxBytes);
+  if (!np::valid_utf8(out.readme))
+    out.readme.clear();
+  if (np::starts_with(out.readme, "\xEF\xBB\xBF"))
+    out.readme.erase(0, 3);
+  out.preview_png = read_verified("preview.png", kPreviewMaxBytes);
   return out;
 }
 
-ImportOutcome import_plugin(const fs::path& chosen) {
+ImportOutcome import_plugin(const fs::path& chosen,
+                            const std::string& confirmed_manifest) {
   ImportOutcome out;
   fs::path source = chosen;
   // 「导入插件…」里选了解开的文件夹里的 manifest.yaml：导入那个文件夹。
@@ -495,7 +610,8 @@ ImportOutcome import_plugin(const fs::path& chosen) {
     root = np::plugin_root(temp);
   }
   const auto r = np::install_folder(
-      root, user_dir(), builtins, syllables ? &*syllables : nullptr, load_base);
+      root, user_dir(), builtins, syllables ? &*syllables : nullptr, load_base,
+      np::kNovaVersion, confirmed_manifest);
   if (!temp.empty())
     fs::remove_all(temp, ec);
   if (!r.ok)
@@ -507,7 +623,7 @@ ImportOutcome import_plugin(const fs::path& chosen) {
   else
     nova::set_plugin_enabled(u8tow(r.plugin.id), true);
   sync_theme_plugin_path(r.plugin, r.plugin.type != "model");
-  nova::bump_plugins_gen();
+  plugin_changed(r.plugin);
   out.ok = true;
   out.plugin = r.plugin;
   std::string text =
@@ -580,7 +696,7 @@ bool install_archive(const fs::path& archive,
     nova::set_plugin_enabled(u8tow(r.plugin.id), r.plugin.type != "model");
   }
   sync_theme_plugin_path(r.plugin, is_enabled(r.plugin));
-  nova::bump_plugins_gen();
+  plugin_changed(r.plugin);
   if (installed_id)
     *installed_id = r.plugin.id;
   if (installed_plugin)
@@ -609,9 +725,9 @@ bool delete_plugin(const np::Plugin& p, std::wstring* message) {
     if (fallback && is_enabled(*fallback))
       sync_theme_plugin_path(*fallback, true);
     else
-      nova_theme::clear_plugin_theme_path(u8tow(p.id));
+      forget_theme(p);
   }
-  nova::bump_plugins_gen();
+  plugin_changed(p);
   *message = L"已删除「" + u8tow(p.name) + L"」。";
   LOG(INFO) << "Nova: deleted plugin " << p.id;
   return true;
