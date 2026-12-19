@@ -1,16 +1,23 @@
-﻿#include "stdafx.h"
+#include "stdafx.h"
 
 #include <WeaselIPCData.h>
 #include <NovaDiagLog.h>
 #include <NovaLoaderLock.h>
+#include <atomic>
 #include <thread>
 #include <shellapi.h>
 #include <tlhelp32.h>
 #include "WeaselTSF.h"
+#include <NovaKeyHook.h>
+#include <NovaLetterJumpTSF.h>
 #include "CandidateList.h"
 #include "LanguageBar.h"
 #include "Compartment.h"
 #include "ResponseParser.h"
+
+// 进程内还活着几个带跳转窗口的 TSF 实例。低层钩子是进程级的，最后一个
+// 实例停用前不能拆，否则同进程别的窗口会突然失去键盘钩子。
+static std::atomic<int> g_novaLetterJumpInstances{0};
 
 static void error_message(const WCHAR* msg) {
   static DWORD next_tick = 0;
@@ -101,6 +108,17 @@ STDMETHODIMP WeaselTSF::Activate(ITfThreadMgr* pThreadMgr,
 }
 
 STDMETHODIMP WeaselTSF::Deactivate() {
+  bool lastJumpInstance = false;
+  if (_novaLetterJumpWindow != nullptr) {
+    nova::keyhook::UpdateArmed(_novaLetterJumpWindow, false, 0, 0, 0, false);
+    SetWindowLongPtrW(_novaLetterJumpWindow, GWLP_USERDATA, 0);
+    DestroyWindow(_novaLetterJumpWindow);
+    _novaLetterJumpWindow = nullptr;
+    lastJumpInstance = g_novaLetterJumpInstances.fetch_sub(1) <= 1;
+  }
+  // Nova 最高优先级模式:只有进程内最后一个实例停用时才卸载低层钩子。
+  if (lastJumpInstance)
+    nova::keyhook::Stop();
   try {
     if (!nova_win::IsLoaderLockHeld())
       m_client.EndSession();
@@ -141,6 +159,23 @@ STDMETHODIMP WeaselTSF::ActivateEx(ITfThreadMgr* pThreadMgr,
                                    TfClientId tfClientId,
                                    DWORD dwFlags) {
   LoadWeaselLogLevelFromRegistry();
+  // Nova 最高优先级模式:建一个只收消息的窗口(钩子线程用它请 UI 线程执行跳转),
+  // 并启动专用钩子线程。
+  if (_novaLetterJumpWindow == NULL) {
+    WNDCLASSEXW wc = {sizeof(wc)};
+    wc.lpfnWndProc = &WeaselTSF::_NovaLetterJumpWindowProc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"NovaLetterJumpWindow";
+    RegisterClassExW(&wc);
+    _novaLetterJumpWindow = CreateWindowExW(
+        0, L"NovaLetterJumpWindow", L"NovaLetterJumpWindow", WS_POPUP, 0, 0, 0,
+        0, HWND_MESSAGE, NULL, wc.hInstance, NULL);
+    if (_novaLetterJumpWindow != NULL) {
+      SetWindowLongPtrW(_novaLetterJumpWindow, GWLP_USERDATA,
+                        reinterpret_cast<LONG_PTR>(this));
+      g_novaLetterJumpInstances.fetch_add(1);
+    }
+  }
   com_ptr<ITfDocumentMgr> pDocMgrFocus;
   _activateFlags = dwFlags;
 
@@ -208,6 +243,7 @@ ExitError:
 }
 
 STDMETHODIMP WeaselTSF::OnSetThreadFocus() {
+  _novaLetterJumpHasFocus = TRUE;
   try {
     std::wstring _ToggleImeOnOpenClose{};
     RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Nova",
@@ -226,6 +262,7 @@ STDMETHODIMP WeaselTSF::OnSetThreadFocus() {
   return S_OK;
 }
 STDMETHODIMP WeaselTSF::OnKillThreadFocus() {
+  _novaLetterJumpHasFocus = FALSE;
   try {
     _AbortComposition();
   } catch (...) {
@@ -259,6 +296,12 @@ STDMETHODIMP WeaselTSF::OnActivated(REFCLSID clsid,
     return S_OK;
   }
 
+  if (!isActivated) {
+    _novaLetterJumpAborted = TRUE;
+    _novaKeyCapture = {};
+    _RefreshLetterJumpKeyHook();
+    _RefreshLetterJumpPreservedKeys();
+  }
   try {
     if (isActivated) {
       _ShowLanguageBar(TRUE);

@@ -40,8 +40,12 @@ void ContextUpdater::Store(Deserializer::KeyType const& k,
 
   if (k[1] == L"nova" && k.size() == 3) {
     NovaData& nova = m_pTarget->p_context->nova;
-    nova.on = true;
     std::wstring v = unescape_string(value);
+    if (k[2] == L"key_capture") {
+      nova.key_capture = v;
+      return;
+    }
+    nova.on = true;
     if (k[2] == L"input") {
       nova.input = v;
     } else if (k[2] == L"tree") {

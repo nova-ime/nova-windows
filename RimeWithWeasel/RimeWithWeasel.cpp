@@ -57,10 +57,8 @@ static bool FillNovaData(RimeSessionId session_id, NovaData& nova) {
           status.schema_id && strcmp(status.schema_id, "nova") == 0;
       rime_api->free_status(&status);
     }
-    if (!is_nova_schema) {
-      nova.clear();
+    if (!is_nova_schema)
       return false;
-    }
   }
   nova.has_cursor = NovaProperty(session_id, "nova_cursor", 32, nova.cursor);
   nova.has_raw = NovaProperty(session_id, "nova_qp_raw", 4096, nova.qp_raw);
@@ -561,6 +559,8 @@ bool RimeWithWeaselHandler::NovaAction(int kind,
   if (m_disabled)
     return false;
   const RimeSessionId session = to_session_id(ipc_id);
+  if (kind == NOVA_ACT_CURSOR || kind == NOVA_ACT_LETTER)
+    rime_api->set_property(session, "nova_jump_before", "");
   constexpr int kKeyPageUp = 0xff55, kKeyPageDown = 0xff56, kKeyF20 = 0xffd1;
   bool res = false;
   switch (kind) {
@@ -1182,6 +1182,8 @@ void RimeWithWeaselHandler::HandleServerNovaAction(int kind, int value) {
       !it->second.session_id)
     return;
   const RimeSessionId session = it->second.session_id;
+  if (kind == NOVA_ACT_CURSOR || kind == NOVA_ACT_LETTER)
+    rime_api->set_property(session, "nova_jump_before", "");
   constexpr int kKeyPageUp = 0xff55, kKeyPageDown = 0xff56, kKeyF20 = 0xffd1;
   switch (kind) {
     case NOVA_ACT_SELECT:
@@ -1703,9 +1705,15 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
           .append(nova_wire::EncodeCandidateInfo(cinfo))
           .append(L"\n");
     }
-    if (is_composing && !session_status.oop_ui) {
+    if (is_composing) {
+      // Capture is needed with either panel mode.
+      std::wstring key_capture;
+      NovaProperty(session_id, "nova_key_capture", 64, key_capture);
+      body.append(L"ctx.nova.key_capture=")
+          .append(escape_string(key_capture))
+          .append(L"\n");
       NovaData nova;
-      if (FillNovaData(session_id, nova)) {
+      if (!session_status.oop_ui && FillNovaData(session_id, nova)) {
         body.append(L"ctx.nova.input=")
             .append(escape_string(nova.input))
             .append(L"\n");

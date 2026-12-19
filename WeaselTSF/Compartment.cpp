@@ -291,5 +291,6 @@ HRESULT WeaselTSF::_HandleCompartment(REFGUID guidCompartment) {
   } catch (...) {
     _inCompartmentUpdate = false;
   }
+  _RefreshLetterJumpPreservedKeys();
   return S_OK;
 }

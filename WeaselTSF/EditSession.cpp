@@ -20,6 +20,11 @@ STDMETHODIMP WeaselTSF::DoEditSession(TfEditCookie ec) {
 
     bool ok = m_client.GetResponseData(std::ref(parser));
 
+    _novaKeyCapture = ok && _status.composing
+                          ? nova::ParseKeyCapture(context->nova.key_capture)
+                          : nova::KeyCapture{};
+    _RefreshLetterJumpKeyHook();
+    _RefreshLetterJumpPreservedKeys();
     _UpdateLanguageBar(_status);
 
     if (ok && _status.composing) {
@@ -105,6 +110,9 @@ STDMETHODIMP WeaselTSF::DoEditSession(TfEditCookie ec) {
 
     return S_OK;
   } catch (...) {
+    _novaKeyCapture = {};
+    _RefreshLetterJumpKeyHook();
+    _RefreshLetterJumpPreservedKeys();
     return E_FAIL;
   }
 }

@@ -146,22 +146,10 @@ HRESULT DeviceResources::EnsureInitialized() {
                             nova_diag::Format("failed hr=0x%08lX", hr));
     return hr;
   }
-  D2D1_FACTORY_OPTIONS options = {
-#ifdef _DEBUG
-      D2D1_DEBUG_LEVEL_INFORMATION
-#else
-      D2D1_DEBUG_LEVEL_NONE
-#endif
-  };
+  // Debug-layer breaks must never terminate the host process.
+  D2D1_FACTORY_OPTIONS const options = {D2D1_DEBUG_LEVEL_NONE};
   hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, options,
                          d2Factory.ReleaseAndGetAddressOf());
-#ifdef _DEBUG
-  if (FAILED(hr)) {
-    options.debugLevel = D2D1_DEBUG_LEVEL_NONE;
-    hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, options,
-                           d2Factory.ReleaseAndGetAddressOf());
-  }
-#endif
   if (FAILED(hr)) {
     nova_diag::LogIfChanged("d2d.D2D1CreateFactory",
                             nova_diag::Format("failed hr=0x%08lX", hr));
@@ -217,9 +205,19 @@ HRESULT DeviceResources::EnsureInitialized() {
 void DeviceResources::Reset() {
   if (IsLoaderLockHeld())
     return;
-  // release shared device resources so they can be recreated
-  SafeReleaseAll(direct3dDevice, dxgiDevice, dxFactory, d2Factory, d2Device,
-                 dcompDevice, m_pWriteFactory, wicFactory);
+  // Release the shared device resources so they can be recreated.
+  // The order is dependency order: a child object is always released before
+  // its parent. Releasing d2Factory before d2Device leaves the device alive
+  // without its factory, which the D2D debug layer (d2d1debug3.dll) reports
+  // as an outstanding object and answers with a DebugBreak() that kills the
+  // whole host process.
+  SafeReleaseAll(d2Device,     // child of d2Factory
+                 d2Factory,    // parent of d2Device
+                 dcompDevice,  // child of dxgiDevice
+                 m_pWriteFactory, wicFactory,
+                 dxgiDevice,       // parent of d2Device / dcompDevice
+                 dxFactory,        // parent of the swap chains
+                 direct3dDevice);  // root
   initialized = false;
 }
 
@@ -237,15 +235,33 @@ void D2D::ClearDeviceDependentCaches() {
   }
 }
 
-void D2D::ReleaseWindowResources() {
-  // detach DC target first
+void D2D::ReleaseDeviceDependentObjects() {
+  // Release every object that was created from the current device context or
+  // swap chain. The order is dependency order: children are released before
+  // their parents, so that no object outlives the object it depends on.
+  // detach the render target first so the device context does not keep the
+  // bitmap alive
   if (dc)
     dc->SetTarget(nullptr);
-  bitmap.Reset();
-  surface.Reset();
-  visual.Reset();
-  target.Reset();
-  swapChain.Reset();
+  SafeReleaseAll(m_pBrush,          // child of dc
+                 cachedIconBitmap,  // child of dc
+                 blurEffect,        // child of dc
+                 blurBitmap,        // child of blurRenderTarget
+                 blurRenderTarget,  // child of dc
+                 bitmap,            // child of dc
+                 surface,           // child of swapChain
+                 dc,                // child of d2Device
+                 swapChain,         // child of dxgiDevice / dxFactory
+                 visual,            // child of dcompDevice
+                 target);           // child of dcompDevice
+  cachedIcon = nullptr;
+}
+
+void D2D::ReleaseWindowResources() {
+  // Release the per window objects, including the device context: the
+  // device context is a child of the shared d2Device and must not stay
+  // alive when the shared devices are reset.
+  ReleaseDeviceDependentObjects();
   m_hWnd = nullptr;
 }
 
@@ -292,22 +308,47 @@ void D2D::AttachWindow(HWND hwnd) {
 
 D2D::~D2D() {
   if (DeviceResources::IsProcessTerminating() || IsLoaderLockHeld()) {
-    for (auto& kv : textFormatCache) {
+    for (auto& kv : textFormatCache)
       DetachWithoutRelease(kv.second.format);
-    }
     textFormatCache.clear();
-    DetachAllWithoutRelease(direct3dDevice, dxgiDevice, dxFactory, swapChain,
-                            d2Factory, d2Device, dc, surface, bitmap,
-                            dcompDevice, target, visual, pPreeditFormat,
-                            pLabelFormat, pTextFormat, pCommentFormat,
-                            m_pWriteFactory, m_pBrush, cachedIconBitmap);
+    DetachAllWithoutRelease(
+        direct3dDevice, dxgiDevice, dxFactory, swapChain, d2Factory, d2Device,
+        dc, surface, bitmap, dcompDevice, target, visual, pPreeditFormat,
+        pLabelFormat, pTextFormat, pCommentFormat, m_pWriteFactory, m_pBrush,
+        cachedIconBitmap, blurEffect, blurBitmap, blurRenderTarget);
     return;
   }
-  SafeReleaseAll(direct3dDevice, dxgiDevice, dxFactory, swapChain, d2Factory,
-                 d2Device, dc, surface, bitmap, dcompDevice, target, visual,
-                 pPreeditFormat, pLabelFormat, pTextFormat, pCommentFormat,
-                 m_pWriteFactory, m_pBrush, cachedIconBitmap);
-  textFormatCache.clear();
+  // The cached text formats are children of the write factory: drop them
+  // before the factory itself is released.
+  {
+    std::lock_guard<std::mutex> lk(cacheMutex);
+    textFormatCache.clear();
+    textFormatCacheClock = 0;
+  }
+  // Dependency order: every child object is released before its parent.
+  // SafeReleaseAll releases left to right, so the list order is the
+  // release order.
+  SafeReleaseAll(m_pBrush,          // child of dc
+                 cachedIconBitmap,  // child of dc
+                 blurEffect,        // child of dc
+                 blurBitmap,        // child of blurRenderTarget
+                 blurRenderTarget,  // child of dc
+                 bitmap,            // child of dc
+                 surface,           // child of swapChain
+                 dc,                // child of d2Device
+                 pPreeditFormat,    // child of m_pWriteFactory
+                 pLabelFormat,      // child of m_pWriteFactory
+                 pTextFormat,       // child of m_pWriteFactory
+                 pCommentFormat,    // child of m_pWriteFactory
+                 swapChain,         // child of dxgiDevice / dxFactory
+                 visual,            // child of dcompDevice
+                 target,            // child of dcompDevice
+                 d2Device,          // child of d2Factory
+                 d2Factory,         // parent of d2Device
+                 dcompDevice,       // child of dxgiDevice
+                 m_pWriteFactory,
+                 dxgiDevice,  // child of direct3dDevice
+                 dxFactory, direct3dDevice);
 }
 
 void D2D::InitDirect2D() {
@@ -320,8 +361,6 @@ void D2D::InitDirect2D() {
   m_pBrush.Reset();
   // clear device-dependent caches before reinitializing
   ClearDeviceDependentCaches();
-  cachedIcon = nullptr;
-  cachedIconBitmap.Reset();
 
   // Use shared device resources to avoid recreating expensive objects per
   // window
@@ -333,13 +372,17 @@ void D2D::InitDirect2D() {
     return;
   }
 
-  // Adopt shared pointers
-  direct3dDevice = DeviceResources::Get().direct3dDevice;
+  // Adopt shared pointers. A ComPtr assignment releases the previous value,
+  // so the assignment order is the release order of the previous device
+  // objects: the children have to be given up before their parents.
+  // d2Device is a child of d2Factory, dcompDevice and dxgiDevice are
+  // children of direct3dDevice.
+  d2Device = DeviceResources::Get().d2Device;
+  d2Factory = DeviceResources::Get().d2Factory;
+  dcompDevice = DeviceResources::Get().dcompDevice;
   dxgiDevice = DeviceResources::Get().dxgiDevice;
   dxFactory = DeviceResources::Get().dxFactory;
-  d2Factory = DeviceResources::Get().d2Factory;
-  d2Device = DeviceResources::Get().d2Device;
-  dcompDevice = DeviceResources::Get().dcompDevice;
+  direct3dDevice = DeviceResources::Get().direct3dDevice;
   m_pWriteFactory = DeviceResources::Get().m_pWriteFactory;
 
   // Create the Direct2D device context for this window (renders to
@@ -480,6 +523,11 @@ bool D2D::OnResize(UINT width, UINT height) {
   dc->SetTarget(nullptr);
   bitmap.Reset();
   surface.Reset();
+  // The cached blur pipeline is sized for the old render target: drop it so
+  // that it is recreated for the new size.
+  blurEffect.Reset();
+  blurBitmap.Reset();
+  blurRenderTarget.Reset();
   // Resize the swap chain
   HRESULT hr =
       swapChain->ResizeBuffers(2, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, 0);
@@ -1175,35 +1223,45 @@ HRESULT D2D::FillGeometry(const CRect& rect,
     rc.OffsetRect(m_dpiScaleLayout * m_style.shadow_offset_x,
                   m_dpiScaleLayout * m_style.shadow_offset_y);
     CreateRoundedRectanglePath(rc, radius, roundInfo, pGeometry);
-    ComPtr<ID2D1BitmapRenderTarget> bitmapRenderTarget;
-    hr = dc->CreateCompatibleRenderTarget(&bitmapRenderTarget);
-    if (FAILED(hr)) {
-      DEBUG << "CreateCompatibleRenderTarget failed: " << HRESULTToString(hr);
-      nova_diag::LogIfChanged("d2d.CreateCompatibleRenderTarget",
-                              nova_diag::Format("failed hr=0x%08lX", hr));
-      return hr;
+    // The blur pipeline (compatible render target, its bitmap and the
+    // gaussian blur effect) is cached instead of being rebuilt on every
+    // repaint. Creating them per frame leaked one D2D object per frame and
+    // made the D2D debug layer abort the host process. The cached objects
+    // are dropped together with the other device dependent objects (see
+    // ReleaseDeviceDependentObjects) and when the render target size
+    // changes (see OnResize). The drawing itself is unchanged.
+    if (!blurRenderTarget) {
+      hr = dc->CreateCompatibleRenderTarget(&blurRenderTarget);
+      if (FAILED(hr)) {
+        DEBUG << "CreateCompatibleRenderTarget failed: " << HRESULTToString(hr);
+        nova_diag::LogIfChanged("d2d.CreateCompatibleRenderTarget",
+                                nova_diag::Format("failed hr=0x%08lX", hr));
+        return hr;
+      }
     }
-    bitmapRenderTarget->BeginDraw();
-    bitmapRenderTarget->Clear(D2D1::ColorF(0, 0.0f));
-    bitmapRenderTarget->FillGeometry(pGeometry.Get(), m_pBrush.Get());
-    bitmapRenderTarget->EndDraw();
     // Get the bitmap from the bitmap render target
-    ComPtr<ID2D1Bitmap> bitmap;
-    hr = bitmapRenderTarget->GetBitmap(&bitmap);
-    if (FAILED(hr)) {
-      DEBUG << "GetBitmap failed: " << HRESULTToString(hr);
-      nova_diag::LogIfChanged("d2d.GetBitmap",
-                              nova_diag::Format("failed hr=0x%08lX", hr));
-      return hr;
+    if (!blurBitmap) {
+      hr = blurRenderTarget->GetBitmap(&blurBitmap);
+      if (FAILED(hr)) {
+        DEBUG << "GetBitmap failed: " << HRESULTToString(hr);
+        nova_diag::LogIfChanged("d2d.GetBitmap",
+                                nova_diag::Format("failed hr=0x%08lX", hr));
+        return hr;
+      }
     }
     //// Create a Gaussian blur effect
-    ComPtr<ID2D1Effect> blurEffect;
-    hr = dc->CreateEffect(CLSID_D2D1GaussianBlur, &blurEffect);
-    if (FAILED(hr)) {
-      DEBUG << "CreateEffect(GaussianBlur) failed: " << HRESULTToString(hr);
-      return hr;
+    if (!blurEffect) {
+      hr = dc->CreateEffect(CLSID_D2D1GaussianBlur, &blurEffect);
+      if (FAILED(hr)) {
+        DEBUG << "CreateEffect(GaussianBlur) failed: " << HRESULTToString(hr);
+        return hr;
+      }
     }
-    blurEffect->SetInput(0, bitmap.Get());
+    blurRenderTarget->BeginDraw();
+    blurRenderTarget->Clear(D2D1::ColorF(0, 0.0f));
+    blurRenderTarget->FillGeometry(pGeometry.Get(), m_pBrush.Get());
+    blurRenderTarget->EndDraw();
+    blurEffect->SetInput(0, blurBitmap.Get());
     blurEffect->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION,
                          (float)(m_dpiScaleLayout * m_style.shadow_radius));
     // Draw the blurred rounded rectangle onto the main render target

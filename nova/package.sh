@@ -16,7 +16,7 @@
 #      运行 nova/win-setup/build.bat：编 rime.dll（带 nova-lm）、rime_deployer.exe 和小狼毫的 x64、Win32 程序。
 #   2. 本地准备 output/nova-data/：取自 nova-macos 的 SharedSupport（方案、Lua、模型、预编译词库、OpenCC），
 #      去掉鼠须管的 squirrel.yaml，加上小狼毫的 weasel.yaml 和使用说明 help.html；解开 nova_wx.base.xz；
-#      核对全部内置插件（双拼 keys.tsv、辅助码 codes.tsv）。
+#      从固定共享版本暂存带导航桥的 Lua，核对全部内置插件（双拼 keys.tsv、辅助码 codes.tsv）。
 #   3. 将 nova-data/、LICENSE.txt、output/nova.nsi 与 nova/win-setup/pack.bat 同步到 Windows 测试机
 #      （落盘到真实 NTFS 文件系统，非法/保留文件名在此处立即失败），在 Windows 上跑 makensis.exe 打包，
 #      可选执行静默安装烟测（NOVA_WIN_INSTALL_TEST=1）。
@@ -112,8 +112,24 @@ cp LICENSE.txt output/LICENSE.txt
 echo "== 准备数据"
 D=output/nova-data
 rm -rf "$D"
-mkdir -p "$D"
-rsync -a --exclude squirrel.yaml --exclude installation.yaml --exclude user.yaml --exclude .DS_Store "$SS/" "$D/"
+# 暂存器要求相邻的构建检出且会原地修改共享 Lua，隔离运行以保留开发者的工作树。
+(
+  stage=$(mktemp -d output/nova-runtime.XXXXXX)
+  trap 'rm -rf "$stage"' EXIT
+  windows="$stage/nova-windows"
+  shared="$stage/nova-macos"
+  git clone -q --shared --no-checkout . "$windows"
+  git clone -q --shared --no-checkout -c core.autocrlf=false "$MACOS" "$shared"
+  git -C "$shared" checkout -q --detach 1fd649233ccd855f848877092db58dd09ff3b230
+  D="$windows/output/nova-data"
+  mkdir -p "$windows/nova/win-setup" "$windows/nova/patches" "$D"
+  cp nova/win-setup/stage_navigation_runtime.py "$windows/nova/win-setup/"
+  cp nova/patches/shared-navigation.patch "$windows/nova/patches/"
+  rsync -a --exclude squirrel.yaml --exclude installation.yaml --exclude user.yaml --exclude .DS_Store "$SS/" "$D/"
+  python3 -I -B "$windows/nova/win-setup/stage_navigation_runtime.py" \
+    --shared "$shared" --data "$D" --patch "$windows/nova/patches/shared-navigation.patch"
+  mv "$D" output/nova-data
+)
 cp output/data/weasel.yaml nova/help.html "$D/"
 xz -dc "$D/nova_aux/nova_wx.base.xz" >"$D/nova_aux/nova_wx.base.txt"
 rm "$D/nova_aux/nova_wx.base.xz"
@@ -133,10 +149,13 @@ echo "== 同步打包脚本与数据到 Windows 测试机"
 wput nova/win-setup/pack.bat "$W:C:/nova/nova-windows/nova/win-setup/pack.bat"
 wput nova/win-setup/sign.bat "$W:C:/nova/nova-windows/nova/win-setup/sign.bat"
 if [ -n "${NOVA_SKIP_DATA:-}" ]; then
+  # 复用大词库和模型时也要更新导航桥，不能沿用远端的旧 Lua。
+  ssh -F "$SSHCFG" "$W" 'if exist C:\nova\nova-windows\output\nova-data\plugins\keymap-letter-cursor (echo Remove NOVA_SKIP_DATA to refresh bundled plugins & exit /b 1) & if exist C:\nova\nova-windows\output\nova-data\lua rmdir /s /q C:\nova\nova-windows\output\nova-data\lua & mkdir C:\nova\nova-windows\output\nova-data\lua'
+  wput "$D"/lua/*.lua "$W:C:/nova/nova-windows/output/nova-data/lua/"
   wput output/LICENSE.txt "$W:C:/nova/nova-windows/output/LICENSE.txt"
   wput output/nova.nsi "$W:C:/nova/nova-windows/output/nova.nsi"
 else
-  wssh 'if exist C:\nova\nova-windows\output\nova-data rmdir /s /q C:\nova\nova-windows\output\nova-data' >/dev/null
+  ssh -F "$SSHCFG" "$W" 'if exist C:\nova\nova-windows\output\nova-data rmdir /s /q C:\nova\nova-windows\output\nova-data'
   # 先本地快速压缩为单文件再 scp 传输（带进度条），避免 Windows OpenSSH 对百 MB 级 stdin 管道死锁/卡慢；
   # 解包仍在 Windows 真实 NTFS 上进行：任何 Windows 保留文件名（如 aux.tsv）都会在此处立刻报错中止。
   COPYFILE_DISABLE=1 tar -cf - -C output nova-data LICENSE.txt nova.nsi | gzip -1 >"$DATA_TGZ"

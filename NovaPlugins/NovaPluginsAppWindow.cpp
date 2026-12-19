@@ -813,17 +813,21 @@ std::string format_slider_val(const np::PluginSetting& spec, double val) {
   return buf;
 }
 
-void save_single_setting(const std::string& plugin_id,
+bool save_single_setting(const std::string& plugin_id,
                          const std::string& key,
                          const std::string& val,
                          bool notify) {
   const auto user_root = WeaselUserDataPath();
   auto vals = np::load_plugin_settings(user_root, plugin_id);
   vals[key] = val;
-  np::save_plugin_settings(user_root, plugin_id, vals);
+  if (!np::save_plugin_settings(user_root, plugin_id, vals)) {
+    set_status(L"设置保存失败，请检查用户目录的写入权限。", true);
+    return false;
+  }
   nova::bump_plugins_gen();
   if (notify)
     notify_server();
+  return true;
 }
 
 void rebuild_setting_ctrls(const np::Plugin* p) {
@@ -2547,14 +2551,27 @@ LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         auto& sc = g->setting_ctrls[id - IDC_SETTING_BASE];
         if (sc.spec.type == "bool" && code == BN_CLICKED) {
           const bool on = Button_GetCheck(sc.control) == BST_CHECKED;
-          save_single_setting(g->settings_plugin_id, sc.spec.key, on ? "true" : "false", true);
+          if (!save_single_setting(g->settings_plugin_id, sc.spec.key,
+                                   on ? "true" : "false", true))
+            Button_SetCheck(sc.control, on ? BST_UNCHECKED : BST_CHECKED);
           return 0;
         }
         if (sc.spec.type == "select" && code == CBN_SELCHANGE) {
           const int sel = static_cast<int>(SendMessageW(sc.control, CB_GETCURSEL, 0, 0));
           if (sel >= 0 && static_cast<size_t>(sel) < sc.spec.options.size()) {
-            save_single_setting(g->settings_plugin_id, sc.spec.key,
-                                sc.spec.options[sel].value, true);
+            if (!save_single_setting(g->settings_plugin_id, sc.spec.key,
+                                     sc.spec.options[sel].value, true)) {
+              const auto saved = np::load_plugin_settings(
+                  WeaselUserDataPath(), g->settings_plugin_id);
+              const auto it = saved.find(sc.spec.key);
+              const std::string actual =
+                  it != saved.end() ? it->second : sc.spec.default_value;
+              int index = -1;
+              for (size_t i = 0; i < sc.spec.options.size(); ++i)
+                if (sc.spec.options[i].value == actual)
+                  index = static_cast<int>(i);
+              SendMessageW(sc.control, CB_SETCURSEL, index, 0);
+            }
           }
           return 0;
         }
