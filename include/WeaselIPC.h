@@ -5,8 +5,9 @@
 #include <functional>
 #include <memory>
 #include <KeyEvent.h>
+#include <NovaHookRelayMessages.h>
 
-#define WEASEL_IPC_WINDOW L"NovaIPCWindow_1.0"
+#define WEASEL_IPC_WINDOW NOVA_SERVER_WINDOW_CLASS
 #define WEASEL_IPC_PIPE_NAME L"NovaNamedPipe"
 
 #define WEASEL_IPC_METADATA_SIZE 1024

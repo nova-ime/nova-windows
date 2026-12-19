@@ -299,6 +299,21 @@ FunctionEnd
   File "${fname}"
 !macroend
 
+; 清理安装目录里遗留的提权助手，其他目录下的同名进程不受影响。
+!macro RemoveLegacyHookHost root
+  ${If} ${FileExists} "${root}\NovaKeyHookHost.exe"
+    GetFullPathName $0 "${root}\NovaKeyHookHost.exe"
+    System::Call 'kernel32::SetEnvironmentVariableW(w "NOVA_LEGACY_HOOK_HOST", w r0)i'
+    ; 64 位 PowerShell 能读取 64 位助手的进程路径。
+    ${DisableX64FSRedirection}
+    nsExec::Exec /TIMEOUT=15000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "Get-Process -Name NovaKeyHookHost -ErrorAction SilentlyContinue | ForEach-Object { if ([string]::Equals($$_.Path, $$env:NOVA_LEGACY_HOOK_HOST, [StringComparison]::OrdinalIgnoreCase)) { Stop-Process -InputObject $$_ -Force -ErrorAction SilentlyContinue; [void]$$_.WaitForExit(3000) } }"'
+    ${EnableX64FSRedirection}
+    Pop $0
+    System::Call 'kernel32::SetEnvironmentVariableW(w "NOVA_LEGACY_HOOK_HOST", p 0)i'
+    Delete /REBOOTOK "${root}\NovaKeyHookHost.exe"
+  ${EndIf}
+!macroend
+
 ; 停掉正在跑的 Nova，删掉上一个版本的程序目录。
 Function RemoveOld
   ReadRegStr $OldRoot HKLM "${WEASEL_KEY}" "WeaselRoot"
@@ -314,6 +329,7 @@ Function RemoveOld
     ${EndIf}
     Sleep 500
     Call StopNovaProcesses
+    !insertmacro RemoveLegacyHookHost "$OldRoot"
     ; 同版本原地覆盖时旧名字的文件不会被冲掉，得删；/quit 是异步的，要等进程退出后再删。
     Delete /REBOOTOK "$OldRoot\WeaselServer.exe"
     ; 同一版本重装就原地覆盖：正在被程序加载的 weasel*.dll 删不掉。
@@ -428,6 +444,7 @@ Section "Uninstall"
   ExecWait '"$INSTDIR\NovaServer.exe" /quit'
   Sleep 400
   Call un.StopNovaProcesses
+  !insertmacro RemoveLegacyHookHost "$INSTDIR"
   ExecWait '"$INSTDIR\WeaselSetup.exe" /u'
 
   DeleteRegKey HKLM "${WEASEL_KEY}"

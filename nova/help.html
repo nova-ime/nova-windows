@@ -44,7 +44,16 @@
 <tr><td>换焦点词</td><td><kbd>↓</kbd>/<kbd>↑</kbd> 换成下一个、上一个备选；<kbd>-</kbd>/<kbd>=</kbd> 或滚轮翻页。</td></tr>
 <tr><td>切分错了</td><td>焦点词上按 <kbd>[</kbd> 让出最后一个字给右边，按 <kbd>]</kbd> 把右边第一个字并进来（可以在设置 → 选项里换成 <kbd>,</kbd> <kbd>.</kbd>）。</td></tr>
 <tr><td>打错键</td><td>编码不成立时，卡住的那段显示成橙色字母，备选是改一个键后的写法。</td></tr>
-<tr><td>删掉学错的词</td><td>焦点词上按 <kbd>Shift</kbd>+<kbd>Delete</kbd> 或 <kbd>Ctrl</kbd>+<kbd>K</kbd>。</td></tr>
+<tr><td>删掉学错的词</td><td>焦点词上按 <kbd>Shift</kbd>+<kbd>Delete</kbd>。默认 Ctrl 定位时，<kbd>Ctrl</kbd>+<kbd>K</kbd> 用于定位。</td></tr>
+</table>
+
+<h2>字母光标键位（插件）</h2>
+<table>
+<tr><td>设置</td><td>插件中心 →「功能钩子」→「字母光标键位」。修饰键可选 <kbd>Ctrl</kbd>（默认）、<kbd>Alt</kbd> 或关闭（不提供 Ctrl+Alt）；设置保存在 <code>plugin_settings/keymap-letter-cursor.tsv</code>。</td></tr>
+<tr><td>三种定位方式</td><td>任意字母（any）：停在匹配字母后；音节首字母前（before，默认）：停在匹配音节前；整个音节后（after）：按首字母匹配，停在整个音节后。全拼按实际音节边界，双拼按当前方案每字编码。</td></tr>
+<tr><td>查找与循环</td><td>未上屏时按修饰键 + 字母；新组词从最左匹配开始，重复按同一字母向右循环，找不到不移动。小鹤 <kbd>zfmele</kbd> 中，首字母模式的 Ctrl+Z 分别停为 <code>|zfmele</code> 或 <code>zf|mele</code>，Ctrl+F 不匹配。</td></tr>
+<tr><td>选字与上屏</td><td>定位不上屏，仍用数字选字；空格沿用官方整句上屏，不改变候选数量和分页范围。</td></tr>
+<tr><td>应用快捷键</td><td>可能与 Ctrl+C、Ctrl+K 等应用快捷键冲突，可更换修饰键或关闭。本插件保留官方 TSF 行为，应用仍可能先截走 Ctrl/Alt 组合键（包括 Alt 菜单键），不保证 Nova 优先接管；尚未实测全部应用、左右修饰键和跨权限场景。已交给引擎的定位组合键即使无匹配也会被消费，这不等于系统级抢键保证。</td></tr>
 </table>
 
 <h2>快捷输入</h2>

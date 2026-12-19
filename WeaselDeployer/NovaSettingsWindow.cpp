@@ -1285,7 +1285,8 @@ void build() {
   const wchar_t* toggle_names[] = {
       L"全角字符", L"中文状态下用英文标点",
       L"中英混输：打英文单词出英文（github、readme）"};
-  static_assert(std::size(toggle_names) == std::size(g->toggles));
+  static_assert(std::size(toggle_names) ==
+                sizeof(g->toggles) / sizeof(g->toggles[0]));
   static_assert(std::size(toggle_names) <= std::size(nova::kToggles));
   int y = top;
   for (size_t i = 0; i < std::size(toggle_names); ++i) {
@@ -1335,7 +1336,8 @@ void build() {
   label(kOptionsPage, L"整句输入风格", x, y, wd, 20, true);
   y += 24;
   g->style_y = y;
-  static_assert(std::size(kInputStyles) == std::size(g->input_style));
+  static_assert(std::size(kInputStyles) ==
+                sizeof(g->input_style) / sizeof(g->input_style[0]));
   for (size_t i = 0; i < std::size(kInputStyles); ++i) {
     g->input_style[i] =
         add(kOptionsPage, L"BUTTON", kInputStyles[i].name,

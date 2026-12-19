@@ -1,2 +1,2 @@
-cd "%~dp0"
-start "" NovaServer.exe
+@echo off
+start "" "%~dp0NovaServer.exe"

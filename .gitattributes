@@ -1,0 +1,12 @@
+# The shared navigation bridge patch binds exact bytes, including newlines.
+nova/patches/*.patch -text -whitespace
+
+# Documentation stays LF; keep diffs independent of core.autocrlf.
+nova/help.html -text
+README.md -text
+
+# Upstream stores these files as CRLF bytes. Without an explicit rule a
+# core.autocrlf=true checkout normalizes the whole file and hides the real diff.
+WeaselTSF/WeaselTSF.cpp -text
+WeaselTSF/WeaselTSF.h -text
+WeaselUI/d2d.cpp -text

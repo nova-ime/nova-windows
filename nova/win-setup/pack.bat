@@ -68,9 +68,9 @@ if "%SIGN_ENABLED%"=="1" (
 echo [pack] == makensis %VERSION% (%VI_VERSION%)
 pushd "%OUT%" || goto fail
 if "%SIGN_ENABLED%"=="1" (
-  "%MAKENSIS%" /V2 "/DNOVA_VERSION=%VERSION%" "/DNOVA_VI_VERSION=%VI_VERSION%" "/DNOVA_SIGN_UNINST=%SIGN_BAT%" nova.nsi > "%R%\pack-nsis.log" 2>&1
+  "%MAKENSIS%" /V2 -INPUTCHARSET UTF8 "/DNOVA_VERSION=%VERSION%" "/DNOVA_VI_VERSION=%VI_VERSION%" "/DNOVA_SIGN_UNINST=%SIGN_BAT%" nova.nsi > "%R%\pack-nsis.log" 2>&1
 ) else (
-  "%MAKENSIS%" /V2 "/DNOVA_VERSION=%VERSION%" "/DNOVA_VI_VERSION=%VI_VERSION%" nova.nsi > "%R%\pack-nsis.log" 2>&1
+  "%MAKENSIS%" /V2 -INPUTCHARSET UTF8 "/DNOVA_VERSION=%VERSION%" "/DNOVA_VI_VERSION=%VI_VERSION%" nova.nsi > "%R%\pack-nsis.log" 2>&1
 )
 set "NSIS_RC=%ERRORLEVEL%"
 popd
@@ -111,7 +111,10 @@ if "%NOVA_WIN_INSTALL_TEST%"=="1" (
     echo [pack] silent install failed
     goto fail
   )
-  set "INST=%ProgramFiles%\Nova\nova-%VERSION%"
+  if exist "%ProgramFiles%\Nova\nova-%VERSION%\NovaKeyHookHost.exe" (
+    echo [pack] install smoke test found the retired hook helper
+    goto fail
+  )
   for %%f in (NovaServer.exe NovaPlugins.exe WeaselDeployer.exe rime.dll data\plugins\aux-zrm\codes.tsv data\plugins\aux-flypy\codes.tsv data\plugins\aux-moqi\codes.tsv) do (
     if not exist "%ProgramFiles%\Nova\nova-%VERSION%\%%f" (
       echo [pack] install smoke test missing: %ProgramFiles%\Nova\nova-%VERSION%\%%f

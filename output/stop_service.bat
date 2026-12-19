@@ -1,2 +1,2 @@
-cd "%~dp0"
-NovaServer.exe /q
+@echo off
+"%~dp0NovaServer.exe" /q

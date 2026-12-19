@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "WeaselServerImpl.h"
+#include "NovaHookRelay.h"
 #include <mutex>
 #include <Windows.h>
 #include <resource.h>
@@ -36,6 +37,7 @@ ServerImpl::ServerImpl()
       m_darkMode(IsUserDarkMode()),
       channel(std::make_unique<PipeServer>(GetPipeName(), sa.get_attr())) {
   m_hUser32Module = GetModuleHandle(_T("user32.dll"));
+  m_relay_msg = ::RegisterWindowMessageW(NOVA_HOOK_RELAY_MSG_NAME);
 }
 
 ServerImpl::~ServerImpl() {
@@ -43,6 +45,7 @@ ServerImpl::~ServerImpl() {
 }
 
 void ServerImpl::_Finailize() {
+  StopHookRelay();
   if (pipeThread != nullptr) {
     pipeThread->interrupt();
     pipeThread = nullptr;
@@ -158,6 +161,14 @@ LRESULT ServerImpl::OnServiceNotifyMessage(UINT uMsg,
   return 0;
 }
 
+LRESULT ServerImpl::OnHookRelay(UINT, WPARAM wParam, LPARAM, BOOL&) {
+  if (wParam == NOVA_HOOK_RELAY_DISABLE)
+    DisableHookRelay();
+  else if (wParam == NOVA_HOOK_RELAY_UPDATE)
+    UpdateHookRelay();
+  return 0;
+}
+
 DWORD ServerImpl::OnCommand(WEASEL_IPC_COMMAND uMsg,
                             DWORD wParam,
                             DWORD lParam) {
@@ -182,6 +193,12 @@ HWND ServerImpl::Start() {
   HWND hwnd = Create(NULL);
   if (!hwnd)
     LOG(ERROR) << "ServerImpl::Create failed, error: " << GetLastError();
+  else {
+    if (m_relay_msg != 0) {
+      ::ChangeWindowMessageFilterEx(hwnd, m_relay_msg, MSGFLT_ALLOW, nullptr);
+    }
+    StartHookRelay();
+  }
 
   return hwnd;
 }

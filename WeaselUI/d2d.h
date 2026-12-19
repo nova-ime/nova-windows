@@ -184,6 +184,15 @@ struct D2D {
   ComPtr<ID2D1SolidColorBrush> m_pBrush;
   HICON cachedIcon = nullptr;
   ComPtr<ID2D1Bitmap1> cachedIconBitmap;
+  // Cached gaussian blur pipeline. The compatible render target, its bitmap
+  // and the blur effect used to be created on every repaint, which leaked one
+  // D2D object per frame and made the D2D debug layer abort the host process.
+  // They are created on demand and dropped together with the other device
+  // dependent objects (see ReleaseDeviceDependentObjects) or when the render
+  // target size changes (see OnResize).
+  ComPtr<ID2D1BitmapRenderTarget> blurRenderTarget;
+  ComPtr<ID2D1Bitmap> blurBitmap;
+  ComPtr<ID2D1Effect> blurEffect;
   struct CachedTextFormat {
     PtTextFormat format;
     uint64_t last_used;
@@ -195,6 +204,11 @@ struct D2D {
   std::mutex cacheMutex;
   // clear caches that depend on device/context
   void ClearDeviceDependentCaches();
+  // release every object that was created from the current device context
+  // or swap chain (device context, brushes, bitmaps, blur pipeline, ...).
+  // Must be called before the shared device objects are replaced or
+  // destroyed: a child object must never outlive its parent.
+  void ReleaseDeviceDependentObjects();
   // release per-window resources (swapchain/visual/bitmap/dc) without touching
   // shared devices if keepResourcesOnHide is true, ReleaseWindowResources will
   // be a no-op
