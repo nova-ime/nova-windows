@@ -20,6 +20,15 @@ if not defined VI_VERSION set "VI_VERSION=%VERSION%.0"
 call :find_nsis || goto fail
 
 echo [pack] == check binaries and data
+set "VK_DLL=backends\vulkan\ggml-vulkan.dll"
+if "%NOVA_GGML_VULKAN%"=="1" if not exist "%OUT%\%VK_DLL%" (
+  echo [pack] missing Vulkan backend
+  goto fail
+)
+if "%NOVA_GGML_VULKAN%"=="0" if exist "%OUT%\%VK_DLL%" (
+  echo [pack] stale Vulkan backend, rebuild before packaging
+  goto fail
+)
 for %%f in (weasel.dll weaselx64.dll NovaServer.exe WeaselDeployer.exe NovaPlugins.exe NovaSkinRenderer.dll WeaselSetup.exe WeaselLanguageProfile.ps1 start_service.bat stop_service.bat rime.dll rime_deployer.exe ggml.dll ggml-base.dll LICENSE.txt nova.nsi) do (
   if not exist "%OUT%\%%f" (
     echo [pack] missing %OUT%\%%f
@@ -139,6 +148,14 @@ if "%NOVA_WIN_INSTALL_TEST%"=="1" (
   ) else if not exist "%ProgramFiles%\Nova\nova-%VERSION%\components\NovaSkinRenderer.payload" (
     echo [pack] missing static skin component and offline payload
     goto fail
+  )
+  if "%NOVA_GGML_VULKAN%"=="1" (
+    fc /b "%OUT%\%VK_DLL%" "%ProgramFiles%\Nova\nova-%VERSION%\%VK_DLL%" >nul
+    if errorlevel 1 (
+      echo [pack] missing or mismatched installed Vulkan DLL
+      goto fail
+    )
+    echo [pack] VULKAN_INSTALL_OK
   )
   echo [pack] INSTALL_TEST_OK
 )

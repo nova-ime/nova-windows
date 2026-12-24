@@ -6,6 +6,7 @@
 # 依赖版本全部写死在 nova/win-setup/versions.bat。Nova 的数据取自 nova-macos 编好的 app。
 #
 #   NOVA_VERSION=1.0.6 nova/package.sh                     编译 + 在 Windows 打包 + 拉回校验
+#   NOVA_GGML_VULKAN=1 bash nova/package.sh              打包可选 GPU 后端，不改变运行时默认值
 #   NOVA_SKIP_BUILD=1 NOVA_VERSION=1.0.6 nova/package.sh   跳过 C++ 编译，仅同步数据并在 Windows 重打包
 #   NOVA_WIN_INSTALL_TEST=1 NOVA_VERSION=1.0.6 nova/package.sh  打包后在 Windows 测试机执行静默实装烟测
 #   NOVA_SIGN=1 NOVA_VERSION=1.0.6 nova/package.sh         强制执行代码签名（读取 Windows 侧 C:\nova\sign-env.bat 或 NOVA_SIGN_*）
@@ -31,6 +32,8 @@ if ! [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+)*(-(alpha|beta|rc)\.[0-9]+)?$ ]]; then
   echo "NOVA_VERSION 要写成 1.0.6.3 或 1.0.6.3-beta.2：$VERSION" >&2; exit 1
 fi
 CORE_VERSION="${VERSION%%-*}"
+VK="${NOVA_GGML_VULKAN:-0}"
+case "$VK" in 0|1) ;; *) echo "NOVA_GGML_VULKAN 只能是 0 或 1" >&2; exit 1;; esac
 HOST="${NOVA_WIN_HOST:-192.168.1.240}"
 WUSER="${NOVA_WIN_USER:-oliver}"
 MACOS="${NOVA_MACOS_DIR:-../nova-macos}"
@@ -100,7 +103,15 @@ if [ -z "${NOVA_SKIP_BUILD:-}" ]; then
   wput "$MACOS"/nova-lm/nova_lm.cc "$MACOS"/nova-lm/tree_lm.h "$MACOS"/nova-lm/tree_lm_iface.h "$MACOS"/nova-lm/beam_policy.h "$MACOS"/nova-lm/build-win.cmake "$MACOS"/nova-lm/librime-nova.patch "$MACOS"/nova-lm/librime-lua-gc.patch "$MACOS"/nova-lm/mixed_tokenizer.h "$MACOS"/nova-lm/nova_context_helpers.h "$W:C:/nova/nova-macos/nova-lm/"
 
   echo "== 编译（rime.dll、x64、Win32）"
-  out=$(wssh "set \"NOVA_APP_VERSION=${CORE_VERSION}\"&& C:\\nova\\nova-windows\\nova\\win-setup\\build.bat")
+  sdk_env=""
+  NOVA_WIN_VULKAN_SDK_SAFE="${NOVA_WIN_VULKAN_SDK:-}"
+  if [ "$VK" = 1 ] && [ -n "$NOVA_WIN_VULKAN_SDK_SAFE" ]; then
+    if ! [[ "$NOVA_WIN_VULKAN_SDK_SAFE" =~ ^[A-Za-z]:\\[A-Za-z0-9._\\\ \(\)-]+$ ]]; then
+      echo "Invalid Windows SDK path" >&2; exit 1
+    fi
+    sdk_env="set \"VULKAN_SDK=$NOVA_WIN_VULKAN_SDK_SAFE\"&& "
+  fi
+  out=$(wssh "${sdk_env}set \"NOVA_GGML_VULKAN=$VK\"&& set \"NOVA_APP_VERSION=${CORE_VERSION}\"&& C:\\nova\\nova-windows\\nova\\win-setup\\build.bat")
   echo "$out" | grep -E "error|\[build\]" | tail -20
   echo "$out" | grep -q "BUILD_OK" || { echo "编译失败，日志在 Windows 的 C:\\nova\\build-*.log"; exit 1; }
 
@@ -160,7 +171,7 @@ echo "== 在 Windows 测试机打包（makensis.exe）"
 # 版本信息要四段：1.0.5 -> 1.0.5.0，1.0.5.1 不变
 VI_VERSION="$(echo "$CORE_VERSION.0.0.0" | cut -d. -f1-4)"
 INSTALL_TEST="${NOVA_WIN_INSTALL_TEST:-0}"
-PACK_ENV="set \"NOVA_WIN_INSTALL_TEST=$INSTALL_TEST\""
+PACK_ENV="set \"NOVA_GGML_VULKAN=$VK\"&& set \"NOVA_WIN_INSTALL_TEST=$INSTALL_TEST\""
 for var in NOVA_SIGN NOVA_SIGN_SHA1 NOVA_SIGN_SUBJECT NOVA_SIGN_AUTO NOVA_SIGN_TIMESTAMP_URL NOVA_SIGN_SKIP_VERIFY; do
   val="${!var:-}"
   if [ -n "$val" ]; then
@@ -188,8 +199,16 @@ ls -la "output/archives/Nova-${VERSION}-installer.exe"
 # SHA256SUMS 和安装包一起传到 Release：nova-update 脚本按它校验下载。
 (cd output/archives && shasum -a 256 "Nova-${VERSION}-installer.exe" > SHA256SUMS && cat SHA256SUMS)
 MAC_SHA=$(awk '{print tolower($1)}' output/archives/SHA256SUMS)
-if [ -n "$WIN_SHA" ] && [ "$WIN_SHA" != "$MAC_SHA" ]; then
+if [ "$WIN_SHA" != "$MAC_SHA" ]; then
   echo "拉回安装包 SHA-256 不一致：Windows=${WIN_SHA}，Mac=${MAC_SHA}"
   exit 1
 fi
 echo "SHA-256 核对一致：$MAC_SHA"
+if [ "$VK" = 1 ]; then
+  mkdir -p output/backends/vulkan
+  wget_ C:/nova/nova-windows/output/backends/vulkan/ggml-vulkan.dll output/backends/vulkan/
+  test -s output/backends/vulkan/ggml-vulkan.dll
+  if [ "$INSTALL_TEST" = 1 ]; then
+    echo "$pack_out" | grep -Fq '[pack] VULKAN_INSTALL_OK' || exit 1
+  fi
+fi
