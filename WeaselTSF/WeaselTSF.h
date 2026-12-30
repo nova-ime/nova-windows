@@ -214,6 +214,9 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   DWORD _dwThreadFocusSinkCookie;
   DWORD _dwActiveLangProfileSinkCookie = TF_INVALID_COOKIE;
   bool _inCompartmentUpdate = false;
+  bool _reopenPending = false;
+  static constexpr UINT kReopenKeyboard = WM_APP + 42;
+  void _ReopenKeyboard();
 
   BOOL _InitTextEditSink(com_ptr<ITfDocumentMgr> pDocMgr);
 

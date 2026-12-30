@@ -213,6 +213,7 @@ STDMETHODIMP WeaselTSF::OnSetThreadFocus() {
     RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Nova",
                       L"ToggleImeOnOpenClose", _ToggleImeOnOpenClose);
     _isToOpenClose = (_ToggleImeOnOpenClose == L"yes");
+    _ReopenKeyboard();
     if (m_client.Echo()) {
       m_client.ProcessKeyEvent(0);
       weasel::ResponseParser parser(NULL, NULL, &_status, NULL,
@@ -327,6 +328,10 @@ LRESULT CALLBACK WeaselTSF::_SyncWndProc(HWND hwnd,
       ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
       return ::DefWindowProcW(hwnd, uMsg, wParam, lParam);
     }
+    if (self && uMsg == kReopenKeyboard) {
+      self->_ReopenKeyboard();
+      return 0;
+    }
     if (self && self->_syncUIMsg && uMsg == self->_syncUIMsg) {
       self->_OnServerSyncUI();
       return 0;
@@ -343,16 +348,10 @@ void WeaselTSF::_InitOutOfProcessUI() {
   // explicitly overridden via HKCU\Software\Nova\NovaInProcessUI=1).
   const bool useInProcess = IsCurrentProcessAppContainer() || isImmersive() ||
                             IsInProcessUIOverride();
-  if (useInProcess) {
-    _oopUI = false;
-    m_client.SetOutOfProcessUI(false, nullptr);
-    if (_cand)
-      _cand->SetOutOfProcessUI(false);
-    nova_diag::LogIfChanged("tsf.uiMode", "in_process");
-    return;
-  }
-
-  _syncUIMsg = ::RegisterWindowMessageW(NOVA_SYNC_UI_MSG_NAME);
+  // Both UI modes need a thread-local target for the deferred TSF reopen.
+  // Only the out-of-process panel may receive messages from NovaServer.
+  _syncUIMsg =
+      useInProcess ? 0 : ::RegisterWindowMessageW(NOVA_SYNC_UI_MSG_NAME);
   static const wchar_t* kSyncClass = L"NovaSyncHostWnd";
   WNDCLASSW wc = {};
   wc.lpfnWndProc = &WeaselTSF::_SyncWndProc;
@@ -369,6 +368,10 @@ void WeaselTSF::_InitOutOfProcessUI() {
 
   _syncWnd = ::CreateWindowExW(0, kSyncClass, L"", 0, 0, 0, 0, 0, HWND_MESSAGE,
                                nullptr, g_hInst, this);
+  if (useInProcess) {
+    nova_diag::LogIfChanged("tsf.uiMode", "in_process");
+    return;
+  }
   if (_syncWnd && _syncUIMsg) {
     // Allow Medium-integrity NovaServer.exe to post sync notifications even
     // into elevated (Admin) desktop host apps across UIPI.

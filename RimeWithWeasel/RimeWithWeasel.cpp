@@ -560,6 +560,27 @@ bool RimeWithWeaselHandler::NovaAction(int kind,
              << ", value = " << value;
   if (m_disabled)
     return false;
+  if (kind == NOVA_ACT_TOGGLE_ASCII) {
+    // The IPC worker holds g_api_mutex. Read, flip and acknowledge the same
+    // session without _Respond(), which would also consume pending commits.
+    const auto it = m_session_status_map.find(ipc_id);
+    if (!ipc_id || it == m_session_status_map.end() || !it->second.session_id)
+      return false;
+    const auto id = it->second.session_id;
+    const bool next = !rime_api->get_option(id, "ascii_mode");
+    rime_api->set_option(id, "ascii_mode", next);
+    const bool ascii = !!rime_api->get_option(id, "ascii_mode");
+    if (m_global_ascii_mode) {
+      for (const auto& pair : m_session_status_map) {
+        if (pair.first != ipc_id && pair.second.session_id)
+          rime_api->set_option(pair.second.session_id, "ascii_mode", ascii);
+      }
+    }
+    std::wstring reply = ascii ? L"action=status\nstatus.ascii_mode=1\n.\n"
+                               : L"action=status\nstatus.ascii_mode=0\n.\n";
+    _UpdateUI(ipc_id);
+    return eat(reply);
+  }
   const RimeSessionId session = to_session_id(ipc_id);
   constexpr int kKeyPageUp = 0xff55, kKeyPageDown = 0xff56, kKeyF20 = 0xffd1;
   bool res = false;

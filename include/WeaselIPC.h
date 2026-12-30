@@ -63,7 +63,9 @@ enum NovaActionKind {
   // leaving the text field (focus out / document switch) with punctuation-
   // pending text: commit pending prefix + typed letters, same as macOS
   // commitComposition (nova-windows#45). Returns false when nothing is pending.
-  NOVA_ACT_COMMIT_PENDING = 8
+  NOVA_ACT_COMMIT_PENDING = 8,
+  // Toggle the live session. Reply contains only status.ascii_mode.
+  NOVA_ACT_TOGGLE_ASCII = 9
 };
 
 struct PipeMessage {
