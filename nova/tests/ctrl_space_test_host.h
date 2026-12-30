@@ -56,7 +56,12 @@ class TestHost final : public ITfThreadMgr,
   UNUSED_TSF(KeyUp, WPARAM, LPARAM, BOOL*)
   UNUSED_TSF(GetPreservedKey, ITfContext*, const TF_PRESERVEDKEY*, GUID*)
   UNUSED_TSF(IsPreservedKey, REFGUID, const TF_PRESERVEDKEY*, BOOL*)
-  UNUSED_TSF(PreserveKey, TfClientId, REFGUID, const TF_PRESERVEDKEY*, const WCHAR*, ULONG)
+  UNUSED_TSF(PreserveKey,
+             TfClientId,
+             REFGUID,
+             const TF_PRESERVEDKEY*,
+             const WCHAR*,
+             ULONG)
   UNUSED_TSF(UnpreserveKey, REFGUID, const TF_PRESERVEDKEY*)
   UNUSED_TSF(SetPreservedKeyDescription, REFGUID, const WCHAR*, ULONG)
   UNUSED_TSF(GetPreservedKeyDescription, REFGUID, BSTR*)
@@ -68,7 +73,12 @@ class TestHost final : public ITfThreadMgr,
   UNUSED_TSF(GetItemFloatingRect, DWORD, REFGUID, RECT*)
   UNUSED_TSF(GetItemsStatus, ULONG, const GUID*, DWORD*)
   UNUSED_TSF(GetItemNum, ULONG*)
-  UNUSED_TSF(GetItems, ULONG, ITfLangBarItem**, TF_LANGBARITEMINFO*, DWORD*, ULONG*)
+  UNUSED_TSF(GetItems,
+             ULONG,
+             ITfLangBarItem**,
+             TF_LANGBARITEMINFO*,
+             DWORD*,
+             ULONG*)
   UNUSED_TSF(AdviseItemsSink, ULONG, ITfLangBarItemSink**, const GUID*, DWORD*)
   UNUSED_TSF(UnadviseItemsSink, ULONG, DWORD*)
 #undef UNUSED_TSF

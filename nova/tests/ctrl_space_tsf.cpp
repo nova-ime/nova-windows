@@ -13,7 +13,9 @@
 #include <string>
 
 namespace {
-constexpr CLSID nova_id = {0x8477793c, 0xc788, 0x4092,
+constexpr CLSID nova_id = {0x8477793c,
+                           0xc788,
+                           0x4092,
                            {0xaf, 0xbc, 0x36, 0x44, 0xbf, 0x64, 0xcd, 0x59}};
 
 void check(bool ok, const char* step) {
@@ -58,12 +60,14 @@ void set_open(ITfCompartment* compartment, TfClientId caller, bool open) {
 }
 
 void set_server_mode(const std::wstring& server, bool ascii) {
-  std::wstring command = L"\"" + server + (ascii ? L"\" /ascii" : L"\" /nascii");
+  std::wstring command =
+      L"\"" + server + (ascii ? L"\" /ascii" : L"\" /nascii");
   STARTUPINFOW si = {};
   si.cb = sizeof(si);
   PROCESS_INFORMATION pi = {};
   check(CreateProcessW(server.c_str(), command.data(), nullptr, nullptr, FALSE,
-                       0, nullptr, nullptr, &si, &pi) != 0, "launch /ascii or /nascii");
+                       0, nullptr, nullptr, &si, &pi) != 0,
+        "launch /ascii or /nascii");
   DWORD code = 1;
   check(WaitForSingleObject(pi.hProcess, 10000) == WAIT_OBJECT_0 &&
             GetExitCodeProcess(pi.hProcess, &code) && code == 0,
@@ -78,18 +82,21 @@ int wmain(int argc, wchar_t** argv) {
   check(argc == 2 && std::getenv("NOVA_TEST_ISOLATED") != nullptr,
         "requires isolated account and path to extracted Nova");
   const std::wstring root = argv[1];
-  const auto dll = root + (sizeof(void*) == 8 ? L"\\weaselx64.dll" : L"\\weasel.dll");
+  const auto dll =
+      root + (sizeof(void*) == 8 ? L"\\weaselx64.dll" : L"\\weasel.dll");
   const auto server = root + L"\\NovaServer.exe";
   checked(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED), "initialize COM");
   ITfThreadMgr* manager = nullptr;
-  checked(CoCreateInstance(CLSID_TF_ThreadMgr, nullptr, CLSCTX_INPROC_SERVER,
-                           IID_ITfThreadMgr, reinterpret_cast<void**>(&manager)),
-          "create system thread manager");
+  checked(
+      CoCreateInstance(CLSID_TF_ThreadMgr, nullptr, CLSCTX_INPROC_SERVER,
+                       IID_ITfThreadMgr, reinterpret_cast<void**>(&manager)),
+      "create system thread manager");
   TfClientId host = 0;
   checked(manager->Activate(&host), "activate thread manager");
   ITfClientId* ids = nullptr;
-  checked(manager->QueryInterface(IID_ITfClientId, reinterpret_cast<void**>(&ids)),
-          "ITfClientId");
+  checked(
+      manager->QueryInterface(IID_ITfClientId, reinterpret_cast<void**>(&ids)),
+      "ITfClientId");
   TfClientId service = 0;
   checked(ids->GetClientId(nova_id, &service), "allocate TIP client id");
   ids->Release();
@@ -99,25 +106,32 @@ int wmain(int argc, wchar_t** argv) {
           "ITfCompartmentMgr");
   ITfCompartment *keyboard = nullptr, *conversion = nullptr;
   checked(compartments->GetCompartment(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
-                                        &keyboard), "keyboard compartment");
-  checked(compartments->GetCompartment(GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
-                                        &conversion), "conversion compartment");
-  auto module = LoadLibraryExW(dll.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+                                       &keyboard),
+          "keyboard compartment");
+  checked(compartments->GetCompartment(
+              GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, &conversion),
+          "conversion compartment");
+  auto module =
+      LoadLibraryExW(dll.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
   check(module != nullptr, "load Nova TSF DLL");
-  auto factory_fn = reinterpret_cast<HRESULT(STDAPICALLTYPE*)(REFCLSID, REFIID, void**)>(
-      GetProcAddress(module, "DllGetClassObject"));
+  auto factory_fn =
+      reinterpret_cast<HRESULT(STDAPICALLTYPE*)(REFCLSID, REFIID, void**)>(
+          GetProcAddress(module, "DllGetClassObject"));
   check(factory_fn != nullptr, "find class factory");
   IClassFactory* factory = nullptr;
-  checked(factory_fn(nova_id, IID_IClassFactory, reinterpret_cast<void**>(&factory)),
+  checked(factory_fn(nova_id, IID_IClassFactory,
+                     reinterpret_cast<void**>(&factory)),
           "get class factory");
   ITfTextInputProcessor* tip = nullptr;
   checked(factory->CreateInstance(nullptr, IID_ITfTextInputProcessor,
-                                  reinterpret_cast<void**>(&tip)), "create Nova TIP");
+                                  reinterpret_cast<void**>(&tip)),
+          "create Nova TIP");
   factory->Release();
   TestHost test_host(manager);
   checked(tip->Activate(&test_host, service), "activate Nova TIP");
   ITfThreadFocusSink* focus = nullptr;
-  checked(tip->QueryInterface(IID_ITfThreadFocusSink, reinterpret_cast<void**>(&focus)),
+  checked(tip->QueryInterface(IID_ITfThreadFocusSink,
+                              reinterpret_cast<void**>(&focus)),
           "thread focus sink");
   const auto ascii = [&] {
     return !(read_value(conversion) & TF_CONVERSIONMODE_NATIVE);
@@ -140,8 +154,10 @@ int wmain(int argc, wchar_t** argv) {
     if (!baseline)
       check(read_value(keyboard) != 0, "rearm before any focus refresh");
     refresh();
-    std::printf("Press %d: requested open=%d, resulting open=%lu, ASCII %d -> %d -> %d\n",
-                i + 1, requested, read_value(keyboard), before, immediate, ascii());
+    std::printf(
+        "Press %d: requested open=%d, resulting open=%lu, ASCII %d -> %d -> "
+        "%d\n",
+        i + 1, requested, read_value(keyboard), before, immediate, ascii());
     if (!baseline) {
       check(read_value(keyboard) != 0, "rearm after a single close");
       check(immediate != before, "exactly one mode change");
@@ -150,7 +166,8 @@ int wmain(int argc, wchar_t** argv) {
     switched += ascii() != before;
   }
   std::printf("TSF transitions: %d/8\n", switched);
-  check(switched == 8 || (baseline && switched == 4), "unexpected switch count");
+  check(switched == 8 || (baseline && switched == 4),
+        "unexpected switch count");
   check(ascii() == initial, "even number of switches returns to initial mode");
   set_open(keyboard, host, true);
   check(ascii() == initial, "redundant OPEN ignored");
@@ -160,7 +177,8 @@ int wmain(int argc, wchar_t** argv) {
     for (int i = 0; i < 8; ++i) {
       const bool before = ascii();
       set_open(keyboard, host, false);
-      check(read_value(keyboard) && ascii() != before, "toggle without refocusing");
+      check(read_value(keyboard) && ascii() != before,
+            "toggle without refocusing");
     }
     refresh();
     check(ascii() == initial, "uninterrupted toggles agree with server");
@@ -179,10 +197,13 @@ int wmain(int argc, wchar_t** argv) {
     set_server_mode(server, external);  // leave the TSF cache one change behind
     set_open(keyboard, host, false);
     if (!baseline)
-      check(read_value(keyboard) && ascii() == !external, "immediate stale-cache result");
+      check(read_value(keyboard) && ascii() == !external,
+            "immediate stale-cache result");
     refresh();
-    std::printf("External ASCII=%d, after one close ASCII=%d\n", external, ascii());
-    check((baseline || read_value(keyboard)) && ascii() == (baseline ? external : !external),
+    std::printf("External ASCII=%d, after one close ASCII=%d\n", external,
+                ascii());
+    check((baseline || read_value(keyboard)) &&
+              ascii() == (baseline ? external : !external),
           "unexpected result with stale TSF cache");
     if (baseline) {
       set_open(keyboard, host, true);
@@ -201,7 +222,9 @@ int wmain(int argc, wchar_t** argv) {
   manager->Deactivate();
   manager->Release();
   CoUninitialize();
-  std::puts(baseline ? "REPRODUCED: stale TSF cache required two closes"
-                     : "PASS native TSF, duplicate opens and both stale-cache directions");
+  std::puts(
+      baseline
+          ? "REPRODUCED: stale TSF cache required two closes"
+          : "PASS native TSF, duplicate opens and both stale-cache directions");
   return 0;
 }

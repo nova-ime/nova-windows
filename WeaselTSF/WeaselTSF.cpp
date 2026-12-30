@@ -350,7 +350,8 @@ void WeaselTSF::_InitOutOfProcessUI() {
                             IsInProcessUIOverride();
   // Both UI modes need a thread-local target for the deferred TSF reopen.
   // Only the out-of-process panel may receive messages from NovaServer.
-  _syncUIMsg = useInProcess ? 0 : ::RegisterWindowMessageW(NOVA_SYNC_UI_MSG_NAME);
+  _syncUIMsg =
+      useInProcess ? 0 : ::RegisterWindowMessageW(NOVA_SYNC_UI_MSG_NAME);
   static const wchar_t* kSyncClass = L"NovaSyncHostWnd";
   WNDCLASSW wc = {};
   wc.lpfnWndProc = &WeaselTSF::_SyncWndProc;
